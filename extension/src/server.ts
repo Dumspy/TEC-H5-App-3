@@ -1,0 +1,206 @@
+import type { AddressInfo } from "node:net";
+
+import WebSocket, { WebSocketServer } from "ws";
+
+import { tokensMatch } from "./pairing.js";
+import {
+  AUTHENTICATION_TIMEOUT_MS,
+  CLOSE_CODES,
+  MAX_CLIENT_MESSAGE_BYTES,
+  PROTOCOL_VERSION,
+  createEnvelope,
+  parseClientMessage,
+} from "./protocol.js";
+import type { SessionSnapshotPayload } from "./project-session.js";
+
+interface CompanionServerOptions {
+  host: string;
+  token: string;
+  sessionId: string;
+  createSnapshot: () => SessionSnapshotPayload;
+  onControllerConnected: () => void;
+  onControllerDisconnected: () => void;
+}
+
+export class CompanionServer {
+  readonly port: number;
+
+  private readonly sockets = new Set<WebSocket>();
+  private readonly authenticationTimers = new Map<WebSocket, NodeJS.Timeout>();
+  private controller?: WebSocket;
+  private stopping = false;
+
+  private constructor(
+    private readonly server: WebSocketServer,
+    private readonly options: CompanionServerOptions,
+    port: number,
+  ) {
+    this.port = port;
+    server.on("connection", (socket) => this.handleConnection(socket));
+  }
+
+  static async start(options: CompanionServerOptions): Promise<CompanionServer> {
+    const server = new WebSocketServer({
+      host: options.host,
+      port: 0,
+      maxPayload: MAX_CLIENT_MESSAGE_BYTES,
+      perMessageDeflate: false,
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error) => {
+        server.off("listening", onListening);
+        reject(error);
+      };
+      const onListening = () => {
+        server.off("error", onError);
+        resolve();
+      };
+      server.once("error", onError);
+      server.once("listening", onListening);
+    });
+
+    const address = server.address() as AddressInfo | null;
+    if (!address) {
+      server.close();
+      throw new Error("WebSocket server did not report a listening address.");
+    }
+
+    return new CompanionServer(server, options, address.port);
+  }
+
+  isControllerConnected(): boolean {
+    return this.controller?.readyState === WebSocket.OPEN;
+  }
+
+  async stop(reason: string): Promise<void> {
+    if (this.stopping) return;
+    this.stopping = true;
+
+    for (const timer of this.authenticationTimers.values()) clearTimeout(timer);
+    this.authenticationTimers.clear();
+
+    for (const socket of this.sockets) {
+      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+        socket.close(1001, reason.slice(0, 123));
+      }
+    }
+
+    await new Promise<void>((resolve) => {
+      let resolved = false;
+      const finish = () => {
+        if (resolved) return;
+        resolved = true;
+        resolve();
+      };
+      const forceTimer = setTimeout(() => {
+        for (const socket of this.sockets) socket.terminate();
+        finish();
+      }, 500);
+      forceTimer.unref();
+
+      this.server.close(() => {
+        clearTimeout(forceTimer);
+        finish();
+      });
+    });
+
+    this.sockets.clear();
+    this.controller = undefined;
+  }
+
+  private handleConnection(socket: WebSocket): void {
+    this.sockets.add(socket);
+    socket.on("error", () => undefined);
+
+    if (this.stopping || this.isControllerConnected()) {
+      socket.close(CLOSE_CODES.controllerAlreadyConnected, "A controller is already connected.");
+      return;
+    }
+
+    const authenticationTimer = setTimeout(() => {
+      this.authenticationTimers.delete(socket);
+      socket.close(CLOSE_CODES.authenticationTimeout, "Authentication timed out.");
+    }, AUTHENTICATION_TIMEOUT_MS);
+    authenticationTimer.unref();
+    this.authenticationTimers.set(socket, authenticationTimer);
+
+    let authenticated = false;
+
+    socket.on("message", (data, isBinary) => {
+      if (isBinary) {
+        socket.close(1003, "Binary messages are not supported.");
+        return;
+      }
+
+      if (authenticated) {
+        this.sendProtocolError(socket, "unknown_type", "No post-pairing commands are implemented yet.");
+        return;
+      }
+
+      const parsed = parseClientMessage(data.toString("utf8"));
+      if (!parsed.ok) {
+        this.sendProtocolError(socket, parsed.error.code, parsed.error.message);
+        const closeCode =
+          parsed.error.code === "unsupported_version"
+            ? CLOSE_CODES.unsupportedVersion
+            : CLOSE_CODES.authenticationFailed;
+        socket.close(closeCode, parsed.error.message.slice(0, 123));
+        return;
+      }
+
+      if (!tokensMatch(this.options.token, parsed.message.payload.token)) {
+        this.sendProtocolError(socket, "authentication_failed", "Pairing token was rejected.");
+        socket.close(CLOSE_CODES.authenticationFailed, "Pairing token was rejected.");
+        return;
+      }
+
+      if (this.isControllerConnected()) {
+        socket.close(CLOSE_CODES.controllerAlreadyConnected, "A controller is already connected.");
+        return;
+      }
+
+      clearTimeout(authenticationTimer);
+      this.authenticationTimers.delete(socket);
+      authenticated = true;
+      this.controller = socket;
+
+      this.send(
+        socket,
+        createEnvelope("pair.accepted", {
+          sessionId: this.options.sessionId,
+          protocolVersion: PROTOCOL_VERSION,
+        }),
+      );
+      this.send(socket, createEnvelope("session.snapshot", this.options.createSnapshot()));
+      this.options.onControllerConnected();
+    });
+
+    socket.on("close", () => {
+      const timer = this.authenticationTimers.get(socket);
+      if (timer) clearTimeout(timer);
+      this.authenticationTimers.delete(socket);
+      this.sockets.delete(socket);
+
+      if (this.controller === socket) {
+        this.controller = undefined;
+        if (!this.stopping) this.options.onControllerDisconnected();
+      }
+    });
+  }
+
+  private sendProtocolError(socket: WebSocket, code: string, message: string): void {
+    this.send(
+      socket,
+      createEnvelope("protocol.error", {
+        code,
+        message,
+        supportedVersion: PROTOCOL_VERSION,
+      }),
+    );
+  }
+
+  private send(socket: WebSocket, message: unknown): void {
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+  }
+}

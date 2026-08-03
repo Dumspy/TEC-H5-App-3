@@ -1,0 +1,12 @@
+{
+  "rules": {
+    "external_directory": {
+      "**": "ask",
+      "/nix/**": "allow"
+    },
+    "read": {
+      "**": "allow",
+      "**/node_modules/pi-monorepo/**": "allow"
+    }
+  }
+}
