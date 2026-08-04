@@ -32,6 +32,7 @@ test("sends no session data until authentication, then sends acknowledgement and
 
   const messages: Array<{ type: string; payload: unknown }> = [];
   socket.on("message", (data) => messages.push(JSON.parse(data.toString("utf8"))));
+  server.publish("session.state", { runState: "running" });
   await delay(25);
   assert.equal(messages.length, 0);
 
@@ -48,6 +49,11 @@ test("sends no session data until authentication, then sends acknowledgement and
     ["pair.accepted", "session.snapshot"],
   );
   assert.deepEqual(messages[1].payload, snapshot);
+
+  server.publish("session.state", { runState: "running" });
+  await delay(25);
+  assert.equal(messages[2].type, "session.state");
+  assert.deepEqual(messages[2].payload, { runState: "running" });
 });
 
 test("rejects an invalid pairing token", async (t) => {

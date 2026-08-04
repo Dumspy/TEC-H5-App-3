@@ -12,6 +12,7 @@ import {
   generatePairingToken,
   type NetworkCandidate,
 } from "./pairing.js";
+import { LiveSessionProjector } from "./live-session.js";
 import { createSessionSnapshot } from "./project-session.js";
 import { CompanionServer } from "./server.js";
 import { renderTerminalQr } from "./terminal-qr.js";
@@ -28,6 +29,21 @@ interface CompanionRuntime {
 
 export default function companionExtension(pi: ExtensionAPI) {
   let runtime: CompanionRuntime | undefined;
+  const liveSession = new LiveSessionProjector((event) => {
+    runtime?.server.publish(event.type, event.payload);
+  });
+
+  pi.on("message_start", (event) => liveSession.onMessageStart(event));
+  pi.on("message_update", (event) => liveSession.onMessageUpdate(event));
+  pi.on("message_end", (event) => liveSession.onMessageEnd(event));
+  pi.on("agent_start", () => {
+    runtime?.server.publish("session.state", { runState: "running" as const });
+  });
+  pi.on("agent_settled", (_event, ctx) => {
+    runtime?.server.publish("session.state", {
+      runState: ctx.isIdle() ? ("idle" as const) : ("running" as const),
+    });
+  });
 
   pi.registerCommand("companion", {
     description: "Pair Pi Companion, or stop sharing with /companion stop",
@@ -126,6 +142,7 @@ export default function companionExtension(pi: ExtensionAPI) {
   });
 
   async function stopCompanion(ctx: ExtensionContext, reason: string): Promise<void> {
+    liveSession.reset();
     const current = runtime;
     runtime = undefined;
     clearUi(ctx);

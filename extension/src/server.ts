@@ -73,6 +73,11 @@ export class CompanionServer {
     return this.controller?.readyState === WebSocket.OPEN;
   }
 
+  publish<TType extends string, TPayload>(type: TType, payload: TPayload): void {
+    if (!this.controller) return;
+    this.send(this.controller, createEnvelope(type, payload));
+  }
+
   async stop(reason: string): Promise<void> {
     if (this.stopping) return;
     this.stopping = true;

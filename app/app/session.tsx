@@ -1,7 +1,18 @@
 import { useRouter } from 'expo-router';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useRef } from 'react';
+import {
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { AssistantMarkdown } from '@/src/components/assistant-markdown';
+import type { RunState } from '@/src/protocol/protocol';
 import { useConnection, type ConnectionStatus } from '@/src/state/connection-context';
 
 const STATUS_LABELS: Record<ConnectionStatus, string> = {
@@ -12,15 +23,33 @@ const STATUS_LABELS: Record<ConnectionStatus, string> = {
   disconnected: 'Disconnected',
 };
 
+const RUN_STATE_LABELS: Record<RunState, string> = {
+  idle: 'Pi is idle',
+  running: 'Pi is running',
+  'waiting-for-input': 'Pi is waiting for input',
+};
+
 export default function SessionScreen() {
   const router = useRouter();
   const connection = useConnection();
-  const snapshot = connection.snapshot;
+  const session = connection.session;
+  const scrollRef = useRef<ScrollView>(null);
+  const shouldFollowRef = useRef(true);
 
   const pairAgain = () => {
     connection.disconnect();
     router.replace('/');
   };
+
+  const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    const distanceFromBottom = contentSize.height - contentOffset.y - layoutMeasurement.height;
+    shouldFollowRef.current = distanceFromBottom < 80;
+  };
+
+  const visibleMessages = session?.messages.filter(
+    (message) => message.text.length > 0 || message.status === 'streaming',
+  );
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['bottom']}>
@@ -28,7 +57,7 @@ export default function SessionScreen() {
         <View style={styles.headerText}>
           <Text style={styles.eyebrow}>PI COMPANION</Text>
           <Text style={styles.title} numberOfLines={1}>
-            {snapshot?.session.name ?? snapshot?.session.host ?? 'Active session'}
+            {session?.session.name ?? session?.session.host ?? 'Active session'}
           </Text>
         </View>
         <View style={styles.statusPill}>
@@ -48,33 +77,66 @@ export default function SessionScreen() {
         </View>
       ) : null}
 
-      <ScrollView contentContainerStyle={styles.content}>
-        {snapshot ? (
+      <ScrollView
+        ref={scrollRef}
+        contentContainerStyle={styles.content}
+        onScroll={handleScroll}
+        scrollEventThrottle={100}
+        onContentSizeChange={() => {
+          if (shouldFollowRef.current) scrollRef.current?.scrollToEnd({ animated: false });
+        }}>
+        {session ? (
           <>
             <View style={styles.sessionCard}>
-              <Text style={styles.cardLabel}>HOST</Text>
-              <Text style={styles.cardValue}>{snapshot.session.host}</Text>
+              <View style={styles.runStateRow}>
+                <View
+                  style={[
+                    styles.runStateDot,
+                    session.runState === 'idle' ? styles.idleDot : styles.runningDot,
+                  ]}
+                />
+                <Text style={styles.cardLabel}>LIVE SESSION</Text>
+              </View>
+              <Text style={styles.cardValue}>{session.session.host}</Text>
               <Text style={styles.cardMeta}>
-                {snapshot.runState === 'running' ? 'Pi is running' : 'Pi is idle'} · Session{' '}
-                {snapshot.session.id.slice(0, 8)}
+                {RUN_STATE_LABELS[session.runState]} · Session {session.session.id.slice(0, 8)}
               </Text>
             </View>
 
-            {snapshot.truncated ? (
+            {session.truncated ? (
               <Text style={styles.truncatedNotice}>Showing the newest part of this session.</Text>
             ) : null}
 
-            <Text style={styles.sectionTitle}>Session snapshot</Text>
-            {snapshot.messages.length ? (
-              snapshot.messages.map((message) => (
+            <Text style={styles.sectionTitle}>CONVERSATION</Text>
+            {visibleMessages?.length ? (
+              visibleMessages.map((message) => (
                 <View
                   key={message.id}
                   style={[
                     styles.messageCard,
                     message.role === 'user' ? styles.userMessage : styles.assistantMessage,
                   ]}>
-                  <Text style={styles.messageRole}>{message.role === 'user' ? 'YOU' : 'PI'}</Text>
-                  <Text style={styles.messageText}>{message.text}</Text>
+                  <View style={styles.messageHeading}>
+                    <Text style={styles.messageRole}>{message.role === 'user' ? 'YOU' : 'PI'}</Text>
+                    {message.status === 'streaming' ? (
+                      <Text style={styles.streamingLabel}>STREAMING</Text>
+                    ) : null}
+                  </View>
+                  {message.text ? (
+                    message.role === 'assistant' ? (
+                      <AssistantMarkdown text={message.text} />
+                    ) : (
+                      <Text style={styles.messageText}>{message.text}</Text>
+                    )
+                  ) : (
+                    <Text style={styles.streamingPlaceholder}>Waiting for response…</Text>
+                  )}
+                  {message.status === 'aborted' ? (
+                    <Text style={styles.completionWarning}>Response aborted</Text>
+                  ) : null}
+                  {message.status === 'failed' ? (
+                    <Text style={styles.completionWarning}>Response failed</Text>
+                  ) : null}
                 </View>
               ))
             ) : (
@@ -138,16 +200,24 @@ const styles = StyleSheet.create({
   errorText: { color: '#9d2430', fontSize: 13, lineHeight: 18 },
   content: { padding: 18, paddingBottom: 28, gap: 12 },
   sessionCard: { borderRadius: 16, padding: 17, backgroundColor: '#182033' },
+  runStateRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  runStateDot: { width: 8, height: 8, borderRadius: 4 },
+  idleDot: { backgroundColor: '#7de2c3' },
+  runningDot: { backgroundColor: '#f4bd62' },
   cardLabel: { color: '#7de2c3', fontSize: 10, letterSpacing: 1.2, fontWeight: '800' },
-  cardValue: { marginTop: 6, color: '#ffffff', fontSize: 20, fontWeight: '700' },
+  cardValue: { marginTop: 8, color: '#ffffff', fontSize: 20, fontWeight: '700' },
   cardMeta: { marginTop: 6, color: '#b8c1d2', fontSize: 13 },
   truncatedNotice: { color: '#8b5a17', fontSize: 12, textAlign: 'center' },
   sectionTitle: { marginTop: 8, color: '#58647a', fontSize: 12, letterSpacing: 0.8, fontWeight: '800' },
   messageCard: { borderRadius: 15, padding: 15, borderWidth: StyleSheet.hairlineWidth },
   userMessage: { marginLeft: 26, backgroundColor: '#e6f5f0', borderColor: '#b9dfd3' },
   assistantMessage: { marginRight: 26, backgroundColor: '#ffffff', borderColor: '#dce1ea' },
+  messageHeading: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   messageRole: { color: '#68748a', fontSize: 10, letterSpacing: 1, fontWeight: '800' },
+  streamingLabel: { color: '#116b58', fontSize: 9, letterSpacing: 0.8, fontWeight: '800' },
   messageText: { marginTop: 6, color: '#263146', fontSize: 15, lineHeight: 22 },
+  streamingPlaceholder: { marginTop: 6, color: '#7c8799', fontSize: 14, fontStyle: 'italic' },
+  completionWarning: { marginTop: 8, color: '#9d5a24', fontSize: 11, fontWeight: '700' },
   emptyCard: {
     marginTop: 60,
     alignItems: 'center',

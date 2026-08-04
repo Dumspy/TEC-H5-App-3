@@ -1,4 +1,5 @@
 export const PROTOCOL_VERSION = 1 as const;
+export const MAX_MESSAGE_TEXT_LENGTH = 65_536;
 
 export interface WireEnvelope<TType extends string = string, TPayload = unknown> {
   v: typeof PROTOCOL_VERSION;
@@ -7,6 +8,9 @@ export interface WireEnvelope<TType extends string = string, TPayload = unknown>
   timestamp: number;
   payload: TPayload;
 }
+
+export type RunState = 'idle' | 'running' | 'waiting-for-input';
+export type MessageCompletionStatus = 'completed' | 'aborted' | 'failed';
 
 export interface PairAcceptedPayload {
   sessionId: string;
@@ -26,9 +30,29 @@ export interface SessionSnapshotPayload {
     name?: string;
     host: string;
   };
-  runState: 'idle' | 'running';
+  runState: RunState;
   messages: SnapshotMessage[];
   truncated: boolean;
+}
+
+export interface SessionStatePayload {
+  runState: RunState;
+}
+
+export interface MessageStartedPayload {
+  message: SnapshotMessage;
+}
+
+export interface MessageDeltaPayload {
+  messageId: string;
+  delta: string;
+  timestamp: number;
+}
+
+export interface MessageCompletedPayload {
+  messageId: string;
+  text: string;
+  status: MessageCompletionStatus;
 }
 
 export interface ProtocolErrorPayload {
@@ -40,6 +64,10 @@ export interface ProtocolErrorPayload {
 export type ServerMessage =
   | WireEnvelope<'pair.accepted', PairAcceptedPayload>
   | WireEnvelope<'session.snapshot', SessionSnapshotPayload>
+  | WireEnvelope<'session.state', SessionStatePayload>
+  | WireEnvelope<'message.started', MessageStartedPayload>
+  | WireEnvelope<'message.delta', MessageDeltaPayload>
+  | WireEnvelope<'message.completed', MessageCompletedPayload>
   | WireEnvelope<'protocol.error', ProtocolErrorPayload>;
 
 export function createPairRequest(token: string): WireEnvelope<'pair.request', { token: string }> {
@@ -64,7 +92,11 @@ export function parseServerMessage(raw: string): ServerMessage {
   if (value.v !== PROTOCOL_VERSION) {
     throw new Error(`Protocol mismatch: the app supports v1, but received v${String(value.v)}.`);
   }
-  if (!isLimitedString(value.id, 128) || typeof value.timestamp !== 'number') {
+  if (
+    !isLimitedString(value.id, 128) ||
+    typeof value.timestamp !== 'number' ||
+    !Number.isFinite(value.timestamp)
+  ) {
     throw new Error('The host sent an invalid protocol envelope.');
   }
 
@@ -82,6 +114,45 @@ export function parseServerMessage(raw: string): ServerMessage {
   if (value.type === 'session.snapshot') {
     if (!isSessionSnapshot(value.payload)) {
       throw new Error('The host sent an invalid session snapshot.');
+    }
+    return value as unknown as ServerMessage;
+  }
+
+  if (value.type === 'session.state') {
+    if (!isRecord(value.payload) || !isRunState(value.payload.runState)) {
+      throw new Error('The host sent an invalid session state.');
+    }
+    return value as unknown as ServerMessage;
+  }
+
+  if (value.type === 'message.started') {
+    if (!isRecord(value.payload) || !isSnapshotMessage(value.payload.message, true)) {
+      throw new Error('The host sent an invalid message start.');
+    }
+    return value as unknown as ServerMessage;
+  }
+
+  if (value.type === 'message.delta') {
+    if (
+      !isRecord(value.payload) ||
+      !isLimitedString(value.payload.messageId, 128) ||
+      !isText(value.payload.delta, false) ||
+      typeof value.payload.timestamp !== 'number' ||
+      !Number.isFinite(value.payload.timestamp)
+    ) {
+      throw new Error('The host sent an invalid message delta.');
+    }
+    return value as unknown as ServerMessage;
+  }
+
+  if (value.type === 'message.completed') {
+    if (
+      !isRecord(value.payload) ||
+      !isLimitedString(value.payload.messageId, 128) ||
+      !isText(value.payload.text, true) ||
+      !isCompletionStatus(value.payload.status)
+    ) {
+      throw new Error('The host sent an invalid message completion.');
     }
     return value as unknown as ServerMessage;
   }
@@ -107,19 +178,37 @@ function isSessionSnapshot(value: unknown): value is SessionSnapshotPayload {
     return false;
   }
   if (value.session.name !== undefined && !isLimitedString(value.session.name, 120)) return false;
-  if (value.runState !== 'idle' && value.runState !== 'running') return false;
+  if (!isRunState(value.runState)) return false;
   if (typeof value.truncated !== 'boolean' || !Array.isArray(value.messages)) return false;
   if (value.messages.length > 100) return false;
 
-  return value.messages.every(
-    (message) =>
-      isRecord(message) &&
-      isLimitedString(message.id, 128) &&
-      (message.role === 'user' || message.role === 'assistant') &&
-      typeof message.text === 'string' &&
-      message.text.length <= 65_536 &&
-      typeof message.timestamp === 'number' &&
-      Number.isFinite(message.timestamp),
+  return value.messages.every((message) => isSnapshotMessage(message, false));
+}
+
+function isSnapshotMessage(value: unknown, allowEmptyText: boolean): value is SnapshotMessage {
+  return (
+    isRecord(value) &&
+    isLimitedString(value.id, 128) &&
+    (value.role === 'user' || value.role === 'assistant') &&
+    isText(value.text, allowEmptyText) &&
+    typeof value.timestamp === 'number' &&
+    Number.isFinite(value.timestamp)
+  );
+}
+
+function isRunState(value: unknown): value is RunState {
+  return value === 'idle' || value === 'running' || value === 'waiting-for-input';
+}
+
+function isCompletionStatus(value: unknown): value is MessageCompletionStatus {
+  return value === 'completed' || value === 'aborted' || value === 'failed';
+}
+
+function isText(value: unknown, allowEmpty: boolean): value is string {
+  return (
+    typeof value === 'string' &&
+    (allowEmpty || value.length > 0) &&
+    value.length <= MAX_MESSAGE_TEXT_LENGTH
   );
 }
 

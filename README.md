@@ -11,7 +11,7 @@ Target versions:
 
 ## Current status
 
-Delivery slice 1—the protocol and pairing spike—is implemented.
+Delivery slices 1 and 2—the pairing spike and read-only live controller—are implemented.
 
 ### Pi extension
 
@@ -24,9 +24,12 @@ The extension in `extension/` provides:
 - a terminal QR code and equivalent manual pairing URI;
 - authentication timeout, constant-time token comparison, payload limits, and one-controller enforcement;
 - an initial allowlisted active-session snapshot after authentication;
+- live user/assistant message lifecycle projection using `message.started`, `message.delta`, and `message.completed`;
+- live `idle` / `running` state projection using Pi agent lifecycle events;
+- a 64 KiB visible-text cap for each projected live message;
 - socket, timer, and pending authentication cleanup on stop or Pi session shutdown.
 
-The snapshot includes recent user and assistant text only. It does not expose thinking, images, tool arguments, tool output, filesystem paths, prompts, usage details, or provider payloads.
+Snapshots and live events include visible user and assistant text only. They do not expose thinking, images, tool arguments, tool output, filesystem paths, prompts, usage details, or provider payloads.
 
 ### Expo app
 
@@ -38,14 +41,19 @@ The app in `app/` provides:
 - strict validation of protocol version, bearer token, session ID, and private LAN/Tailscale `ws://` endpoint;
 - one centralized WebSocket connection provider;
 - connecting, authenticating, connected, and disconnected states;
-- display of the initial minimal session snapshot;
+- a reducer-backed chronological conversation initialized from the session snapshot;
+- buffered assistant text streaming with final-message reconciliation;
+- native Markdown presentation for assistant headings, emphasis, lists, quotes, code, tables, and safe web links;
+- remote Markdown images disabled to preserve the MVP's no-image projection;
+- live connection and Pi run-state indicators;
+- follow-newest scrolling that pauses when the user scrolls upward;
 - camera usage and iOS local-network descriptions without a broad ATS exception.
 
 ### Protocol
 
-The canonical delivery-slice-1 wire contract is documented in [`docs/protocol-v1.md`](docs/protocol-v1.md). The higher-level accepted design and architecture decisions are in [`docs/design.md`](docs/design.md) and [`docs/adr/`](docs/adr/).
+The canonical wire contract through delivery slice 2 is documented in [`docs/protocol-v1.md`](docs/protocol-v1.md). The higher-level accepted design and architecture decisions are in [`docs/design.md`](docs/design.md) and [`docs/adr/`](docs/adr/).
 
-## Run the pairing spike
+## Run Pi Companion
 
 ### 1. Start Pi with the extension
 
@@ -100,7 +108,7 @@ npx expo-doctor
 ```
 
 - App typecheck and lint
-- 3 app pairing-payload tests
+- 8 app pairing, protocol, Markdown-policy, and streaming-reducer tests
 - Expo Doctor: 18/18 checks
 - iOS Expo bundle export
 
@@ -111,7 +119,7 @@ pnpm test
 ```
 
 - Extension typecheck
-- 9 extension protocol, pairing, projection, and authenticated-server tests
+- 12 extension protocol, pairing, live projection, and authenticated-server tests
 
 ## Remaining device spike
 

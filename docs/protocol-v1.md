@@ -1,9 +1,10 @@
 # Pi Companion protocol v1
 
-Status: Implemented protocol-spike subset  
+Status: Implemented through delivery slice 2
+
 Transport: UTF-8 JSON messages over one authenticated WebSocket
 
-This document is the canonical wire contract for delivery slice 1. Later slices may add the message types already reserved in `docs/design.md`, but must retain the versioned envelope and authentication ordering.
+This document is the canonical wire contract for delivery slices 1 and 2. Later slices may add the message types already reserved in `docs/design.md`, but must retain the versioned envelope and authentication ordering.
 
 ## Pairing payload
 
@@ -73,7 +74,7 @@ Every WebSocket message is one JSON object:
 
 ## Initial snapshot
 
-`session.snapshot` is an allowlisted active-branch projection. The spike includes session metadata, run state, and recent user/assistant text only. It never contains thinking, images, tool arguments/results, filesystem paths, prompts, usage, or provider payloads.
+`session.snapshot` is an allowlisted active-branch projection. It includes session metadata, run state, and recent user/assistant text only. It never contains thinking, images, tool arguments/results, filesystem paths, prompts, usage, or provider payloads.
 
 ```json
 {
@@ -101,7 +102,84 @@ Every WebSocket message is one JSON object:
 }
 ```
 
-The spike limits the snapshot to the newest 100 projected messages and 256 KiB of UTF-8 text, setting `truncated` when older content is omitted. A fresh snapshot is sent after every successful authentication.
+The snapshot is limited to the newest 100 projected messages and 256 KiB of UTF-8 text, setting `truncated` when older content is omitted. Each projected message is limited to 64 KiB of UTF-8 text. A fresh snapshot is sent after every successful authentication.
+
+## Live read-only session events
+
+After `pair.accepted` and `session.snapshot`, the host sends allowlisted lifecycle events in Pi order. Host-generated live message IDs correlate `message.started`, zero or more `message.delta` events, and `message.completed`; they are opaque to the app and need only remain stable for that live lifecycle.
+
+Only visible user and assistant text is projected. Thinking blocks, images, tool calls, tool results, provider fields, usage, and raw Pi event objects are never included. Assistant text across a live message is capped at 64 KiB of UTF-8 text.
+
+### `session.state` (host to app)
+
+```json
+{
+  "v": 1,
+  "id": "host-generated-id",
+  "type": "session.state",
+  "timestamp": 1234567890,
+  "payload": { "runState": "running" }
+}
+```
+
+`runState` is `idle`, `running`, or `waiting-for-input`. Slice 2 emits `running` on `agent_start` and the state reported by `ctx.isIdle()` on `agent_settled`. `waiting-for-input` is reserved for the dialog integration in slice 5.
+
+### `message.started` (host to app)
+
+```json
+{
+  "v": 1,
+  "id": "host-generated-id",
+  "type": "message.started",
+  "timestamp": 1234567890,
+  "payload": {
+    "message": {
+      "id": "live-message-id",
+      "role": "assistant",
+      "text": "",
+      "timestamp": 1234567890
+    }
+  }
+}
+```
+
+`role` is `user` or `assistant`. A user start contains its complete visible text. An assistant start may have empty text while waiting for its first visible text delta. Image-only user messages are omitted.
+
+### `message.delta` (host to app)
+
+```json
+{
+  "v": 1,
+  "id": "host-generated-id",
+  "type": "message.delta",
+  "timestamp": 1234567890,
+  "payload": {
+    "messageId": "live-message-id",
+    "delta": "Visible assistant text",
+    "timestamp": 1234567890
+  }
+}
+```
+
+Only Pi `text_delta` events are projected. Thinking and tool-call deltas are ignored. The payload timestamp is the original message timestamp and allows the app to recover a stream if its start event was missed.
+
+### `message.completed` (host to app)
+
+```json
+{
+  "v": 1,
+  "id": "host-generated-id",
+  "type": "message.completed",
+  "timestamp": 1234567890,
+  "payload": {
+    "messageId": "live-message-id",
+    "text": "Complete visible message text",
+    "status": "completed"
+  }
+}
+```
+
+The completion `text` is the authoritative final visible text and replaces any accumulated app text. `status` is `completed`, `aborted`, or `failed`. Provider error details are not transmitted.
 
 ## Errors
 
