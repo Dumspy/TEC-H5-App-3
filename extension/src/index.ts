@@ -16,6 +16,7 @@ import { LiveSessionProjector } from "./live-session.js";
 import { createSessionSnapshot } from "./project-session.js";
 import { CompanionServer } from "./server.js";
 import { renderTerminalQr } from "./terminal-qr.js";
+import { ToolProjector } from "./tool-projector.js";
 
 const UI_KEY = "pi-companion";
 
@@ -32,10 +33,15 @@ export default function companionExtension(pi: ExtensionAPI) {
   const liveSession = new LiveSessionProjector((event) => {
     runtime?.server.publish(event.type, event.payload);
   });
+  const tools = new ToolProjector((event) => {
+    runtime?.server.publish(event.type, event.payload);
+  });
 
   pi.on("message_start", (event) => liveSession.onMessageStart(event));
   pi.on("message_update", (event) => liveSession.onMessageUpdate(event));
   pi.on("message_end", (event) => liveSession.onMessageEnd(event));
+  pi.on("tool_execution_start", (event, ctx) => tools.onToolExecutionStart(event, ctx.cwd));
+  pi.on("tool_execution_end", (event) => tools.onToolExecutionEnd(event));
   pi.on("agent_start", () => {
     runtime?.server.publish("session.state", { runState: "running" as const });
   });
@@ -143,6 +149,7 @@ export default function companionExtension(pi: ExtensionAPI) {
 
   async function stopCompanion(ctx: ExtensionContext, reason: string): Promise<void> {
     liveSession.reset();
+    tools.reset();
     const current = runtime;
     runtime = undefined;
     clearUi(ctx);

@@ -10,7 +10,7 @@ import { CompanionServer } from "./server.js";
 const snapshot = {
   session: { id: "session-1", host: "test-host" },
   runState: "idle" as const,
-  messages: [],
+  items: [],
   truncated: false,
 };
 

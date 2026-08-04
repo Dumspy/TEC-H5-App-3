@@ -138,6 +138,18 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
               type: 'session',
               action: { type: 'message.completed', payload: message.payload },
             });
+          } else if (message.type === 'tool.started') {
+            flushPendingDeltas();
+            dispatch({
+              type: 'session',
+              action: { type: 'tool.started', payload: message.payload },
+            });
+          } else if (message.type === 'tool.completed') {
+            flushPendingDeltas();
+            dispatch({
+              type: 'session',
+              action: { type: 'tool.completed', payload: message.payload },
+            });
           }
         } catch (error) {
           reportedError = error instanceof Error ? error.message : String(error);

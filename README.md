@@ -11,7 +11,7 @@ Target versions:
 
 ## Current status
 
-Delivery slices 1 and 2—the pairing spike and read-only live controller—are implemented.
+Delivery slices 1 through 3—the pairing spike, read-only live controller, and compact tool projection—are implemented.
 
 ### Pi extension
 
@@ -23,13 +23,16 @@ The extension in `extension/` provides:
 - a random, session-scoped 32-byte bearer token;
 - a terminal QR code and equivalent manual pairing URI;
 - authentication timeout, constant-time token comparison, payload limits, and one-controller enforcement;
-- an initial allowlisted active-session snapshot after authentication;
+- an initial allowlisted active-branch snapshot with ordered recent message and historical tool-card items after authentication;
 - live user/assistant message lifecycle projection using `message.started`, `message.delta`, and `message.completed`;
+- historical and live compact-by-default tool projection, preserving assistant source order and correlating live completion by tool call ID even when parallel tools finish out of order;
+- allowlisted summaries and optional bounded detail for `read`, `write`, `edit`, `bash`, `grep`, `find`, and `ls`, with name/status-only cards for unknown tools;
+- project-relative or basename summaries, normalized absolute path detail including paths outside the project, bounded full-command detail, and no raw arguments or results;
 - live `idle` / `running` state projection using Pi agent lifecycle events;
 - a 64 KiB visible-text cap for each projected live message;
 - socket, timer, and pending authentication cleanup on stop or Pi session shutdown.
 
-Snapshots and live events include visible user and assistant text only. They do not expose thinking, images, tool arguments, tool output, filesystem paths, prompts, usage details, or provider payloads.
+Snapshots interleave visible user/assistant messages with allowlisted historical tool cards; live message and tool events continue from there. Historical status is derived only from matching stored result metadata, while result content/details are ignored. Tool projections contain compact allowlisted metadata plus at most 4 KiB of normalized absolute-path or full-command detail. They never expose thinking, images, file contents, written text, diffs, stdout/stderr, tool results, raw argument objects, prompts, usage details, or provider payloads. Unknown tools receive no argument detail.
 
 ### Expo app
 
@@ -41,7 +44,10 @@ The app in `app/` provides:
 - strict validation of protocol version, bearer token, session ID, and private LAN/Tailscale `ws://` endpoint;
 - one centralized WebSocket connection provider;
 - connecting, authenticating, connected, and disconnected states;
-- a reducer-backed chronological conversation initialized from the session snapshot;
+- a reducer-backed chronological conversation initialized from ordered historical message/tool snapshot items;
+- historical and live tool cards interleaved in Pi order, with live cards updated in place by tool call ID;
+- compact-by-default tool presentation with running/succeeded/failed state and in-place expansion only when a visually truncated summary has already-transmitted path/command detail;
+- whole-card tap-to-expand behavior with accessible state/labels, no visible show/hide control, and no output/result or fetch-more view;
 - buffered assistant text streaming with final-message reconciliation;
 - native Markdown presentation for assistant headings, emphasis, lists, quotes, code, tables, and safe web links;
 - remote Markdown images disabled to preserve the MVP's no-image projection;
@@ -51,7 +57,7 @@ The app in `app/` provides:
 
 ### Protocol
 
-The canonical wire contract through delivery slice 2 is documented in [`docs/protocol-v1.md`](docs/protocol-v1.md). The higher-level accepted design and architecture decisions are in [`docs/design.md`](docs/design.md) and [`docs/adr/`](docs/adr/).
+The canonical wire contract through delivery slice 3 is documented in [`docs/protocol-v1.md`](docs/protocol-v1.md). The higher-level accepted design and architecture decisions are in [`docs/design.md`](docs/design.md) and [`docs/adr/`](docs/adr/).
 
 ## Run Pi Companion
 
@@ -93,7 +99,7 @@ pnpm start
 
 Open the app on an iOS device, grant camera access, and scan the QR code shown by Pi. Expo Go can be used for the early pairing flow; final native network behavior still requires a development build and physical-device validation.
 
-Raw LAN connections use plaintext `ws://`. Prefer Tailscale on networks that are not fully trusted. Direct public-internet exposure is unsupported.
+Raw LAN connections use plaintext `ws://`. Transmitted absolute paths can reveal usernames and directory layouts, and full commands can contain inline credentials. Prefer Tailscale on networks that are not fully trusted. Direct public-internet exposure is unsupported.
 
 ## Validation
 
@@ -108,7 +114,7 @@ npx expo-doctor
 ```
 
 - App typecheck and lint
-- 8 app pairing, protocol, Markdown-policy, and streaming-reducer tests
+- 14 app pairing, protocol, Markdown-policy, snapshot/streaming-reducer, and tool-card expansion-state tests
 - Expo Doctor: 18/18 checks
 - iOS Expo bundle export
 
@@ -119,7 +125,7 @@ pnpm test
 ```
 
 - Extension typecheck
-- 12 extension protocol, pairing, live projection, and authenticated-server tests
+- 15 extension protocol, pairing, live projection, tool-redaction, and authenticated-server tests
 
 ## Remaining device spike
 

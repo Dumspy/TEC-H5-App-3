@@ -6,8 +6,11 @@ import { sessionReducer } from './session-state';
 const snapshot = {
   session: { id: 'session-1', host: 'test-host' },
   runState: 'idle' as const,
-  messages: [
-    { id: 'user-1', role: 'user' as const, text: 'Question', timestamp: 10 },
+  items: [
+    {
+      kind: 'message' as const,
+      message: { id: 'user-1', role: 'user' as const, text: 'Question', timestamp: 10 },
+    },
   ],
   truncated: false,
 };
@@ -35,16 +38,52 @@ test('reduces a snapshot followed by streaming deltas and completion', () => {
   state = sessionReducer(state, { type: 'session.state', runState: 'idle' });
 
   assert.equal(state?.runState, 'idle');
-  assert.deepEqual(state?.messages, [
-    { id: 'user-1', role: 'user', text: 'Question', timestamp: 10, status: 'completed' },
+  assert.deepEqual(state?.items, [
     {
-      id: 'assistant-1',
-      role: 'assistant',
-      text: 'Hello world',
-      timestamp: 20,
-      status: 'completed',
+      kind: 'message',
+      message: {
+        id: 'user-1',
+        role: 'user',
+        text: 'Question',
+        timestamp: 10,
+        status: 'completed',
+      },
+    },
+    {
+      kind: 'message',
+      message: {
+        id: 'assistant-1',
+        role: 'assistant',
+        text: 'Hello world',
+        timestamp: 20,
+        status: 'completed',
+      },
     },
   ]);
+});
+
+test('restores historical tool cards from the initial snapshot', () => {
+  const historicalSnapshot = {
+    ...snapshot,
+    items: [
+      ...snapshot.items,
+      {
+        kind: 'tool' as const,
+        tool: {
+          toolCallId: 'historical-tool',
+          name: 'bash',
+          title: 'Run command',
+          summary: 'pnpm test',
+          detail: 'pnpm test --filter companion',
+          status: 'succeeded' as const,
+        },
+      },
+    ],
+  };
+
+  const state = sessionReducer(undefined, { type: 'snapshot', snapshot: historicalSnapshot });
+
+  assert.deepEqual(state?.items.at(-1), historicalSnapshot.items.at(-1));
 });
 
 test('uses a delta to recover a stream whose start event was missed', () => {
@@ -54,11 +93,75 @@ test('uses a delta to recover a stream whose start event was missed', () => {
     deltas: [{ messageId: 'assistant-2', delta: 'Recovered', timestamp: 30 }],
   });
 
-  assert.deepEqual(state?.messages.at(-1), {
-    id: 'assistant-2',
-    role: 'assistant',
-    text: 'Recovered',
-    timestamp: 30,
-    status: 'streaming',
+  assert.deepEqual(state?.items.at(-1), {
+    kind: 'message',
+    message: {
+      id: 'assistant-2',
+      role: 'assistant',
+      text: 'Recovered',
+      timestamp: 30,
+      status: 'streaming',
+    },
   });
+});
+
+test('interleaves compact tool cards and updates completion status in place', () => {
+  let state = sessionReducer(undefined, { type: 'snapshot', snapshot });
+  state = sessionReducer(state, {
+    type: 'message.started',
+    payload: {
+      message: { id: 'assistant-1', role: 'assistant', text: '', timestamp: 20 },
+    },
+  });
+  state = sessionReducer(state, {
+    type: 'tool.started',
+    payload: {
+      toolCallId: 'tool-1',
+      name: 'read',
+      title: 'Read file',
+      summary: 'secret.txt',
+      detail: '/Users/example/Documents/private/secret.txt',
+      status: 'running',
+    },
+  });
+  state = sessionReducer(state, {
+    type: 'tool.completed',
+    payload: {
+      toolCallId: 'tool-1',
+      name: 'read',
+      title: 'Read file',
+      summary: 'secret.txt',
+      status: 'succeeded',
+    },
+  });
+
+  assert.deepEqual(state?.items.map((item) => item.kind), ['message', 'message', 'tool']);
+  assert.deepEqual(state?.items.at(-1), {
+    kind: 'tool',
+    tool: {
+      toolCallId: 'tool-1',
+      name: 'read',
+      title: 'Read file',
+      summary: 'secret.txt',
+      detail: '/Users/example/Documents/private/secret.txt',
+      status: 'succeeded',
+    },
+  });
+  assert.deepEqual(Object.keys(state?.items.at(-1) ?? {}), ['kind', 'tool']);
+});
+
+test('does not invent a tool card when its start event was missed', () => {
+  let state = sessionReducer(undefined, { type: 'snapshot', snapshot });
+  state = sessionReducer(state, {
+    type: 'tool.completed',
+    payload: {
+      toolCallId: 'missing-tool',
+      name: 'read',
+      title: 'Read file',
+      summary: '',
+      status: 'failed',
+    },
+  });
+
+  assert.equal(state?.items.length, 1);
 });

@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { parseServerMessage, PROTOCOL_VERSION } from './protocol';
+import {
+  MAX_TOOL_DETAIL_LENGTH,
+  parseServerMessage,
+  PROTOCOL_VERSION,
+} from './protocol';
 
 function envelope(type: string, payload: unknown): string {
   return JSON.stringify({
@@ -13,7 +17,7 @@ function envelope(type: string, payload: unknown): string {
   });
 }
 
-test('parses slice 2 session and message events', () => {
+test('parses session, message, and compact tool events', () => {
   const messages = [
     parseServerMessage(envelope('session.state', { runState: 'running' })),
     parseServerMessage(
@@ -31,11 +35,77 @@ test('parses slice 2 session and message events', () => {
         status: 'completed',
       }),
     ),
+    parseServerMessage(
+      envelope('tool.started', {
+        toolCallId: 'tool-1',
+        name: 'read',
+        title: 'Read file',
+        summary: 'secret.txt',
+        detail: '/Users/example/Documents/private/secret.txt',
+        status: 'running',
+      }),
+    ),
+    parseServerMessage(
+      envelope('tool.completed', {
+        toolCallId: 'tool-1',
+        name: 'read',
+        title: 'Read file',
+        summary: 'pnpm test',
+        detail: 'pnpm test --filter companion --reporter verbose',
+        status: 'succeeded',
+      }),
+    ),
   ];
 
+  assert.equal(
+    messages[4].type === 'tool.started' ? messages[4].payload.detail : undefined,
+    '/Users/example/Documents/private/secret.txt',
+  );
   assert.deepEqual(
     messages.map((message) => message.type),
-    ['session.state', 'message.started', 'message.delta', 'message.completed'],
+    [
+      'session.state',
+      'message.started',
+      'message.delta',
+      'message.completed',
+      'tool.started',
+      'tool.completed',
+    ],
+  );
+});
+
+test('parses ordered historical message and tool snapshot items', () => {
+  const message = parseServerMessage(
+    envelope('session.snapshot', {
+      session: { id: 'session-1', host: 'test-host' },
+      runState: 'idle',
+      items: [
+        {
+          kind: 'message',
+          message: { id: 'user-1', role: 'user', text: 'Question', timestamp: 10 },
+        },
+        {
+          kind: 'tool',
+          tool: {
+            toolCallId: 'historical-tool',
+            name: 'read',
+            title: 'Read file',
+            summary: 'secret.txt',
+            detail: '/Users/example/Documents/private/secret.txt',
+            status: 'succeeded',
+          },
+        },
+      ],
+      truncated: false,
+    }),
+  );
+
+  assert.equal(message.type, 'session.snapshot');
+  assert.deepEqual(
+    message.type === 'session.snapshot'
+      ? message.payload.items.map((item) => item.kind)
+      : [],
+    ['message', 'tool'],
   );
 });
 
@@ -58,5 +128,60 @@ test('rejects malformed streaming payloads', () => {
   assert.throws(
     () => parseServerMessage(envelope('session.state', { runState: 'thinking' })),
     /invalid session state/,
+  );
+  assert.throws(
+    () =>
+      parseServerMessage(
+        envelope('tool.started', {
+          toolCallId: 'tool-1',
+          name: 'bash',
+          title: 'Run command',
+          summary: 'private output should not be a protocol field',
+          status: 'succeeded',
+        }),
+      ),
+    /invalid tool start/,
+  );
+  assert.throws(
+    () =>
+      parseServerMessage(
+        envelope('tool.completed', {
+          toolCallId: 'tool-1',
+          name: 'bash',
+          title: 'Run command',
+          summary: 'pnpm test',
+          status: 'running',
+        }),
+      ),
+    /invalid tool completion/,
+  );
+  assert.throws(
+    () =>
+      parseServerMessage(
+        envelope('tool.completed', {
+          toolCallId: 'tool-1',
+          name: 'bash',
+          title: 'Run command',
+          summary: 'pnpm test',
+          detail: 'pnpm test',
+          status: 'failed',
+          output: 'private command output',
+        }),
+      ),
+    /invalid tool completion/,
+  );
+  assert.throws(
+    () =>
+      parseServerMessage(
+        envelope('tool.started', {
+          toolCallId: 'tool-1',
+          name: 'bash',
+          title: 'Run command',
+          summary: 'echo',
+          detail: 'é'.repeat(MAX_TOOL_DETAIL_LENGTH / 2 + 1),
+          status: 'running',
+        }),
+      ),
+    /invalid tool start/,
   );
 });

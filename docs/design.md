@@ -11,7 +11,7 @@ The user starts pairing from Pi, scans a QR code with the Expo app, and then fol
 
 ### Product interaction principle
 
-The app should feel like an extension of Pi. Preserve Pi's ordering, dialog options, input ownership, command semantics, and state transitions. Mobile may improve layout, touch targets, readability, and navigation, but must not silently reinterpret Pi behavior. The deliberate exception is tool presentation: mobile tool cards remain compact and non-expandable because raw output is neither transmitted nor suited to the mobile controller.
+The app should feel like an extension of Pi. Preserve Pi's ordering, dialog options, input ownership, command semantics, and state transitions. Mobile may improve layout, touch targets, readability, and navigation, but must not silently reinterpret Pi behavior. Tool cards remain compact by default. Only a visually truncated summary may expand locally, replacing its clipped text in place with an already-transmitted, bounded full path or command. There is no separate detail block or visible show/hide control. This presentation exception never exposes raw tool output and never requests additional data.
 
 ## 2. MVP goals
 
@@ -36,7 +36,7 @@ The first version should let one user:
 - Exposing arbitrary shell commands or arbitrary Pi commands remotely.
 - Reimplementing permission rules, approval caching, or permission logging inside Companion.
 - Sending model thinking/reasoning blocks to the phone.
-- Sending file contents, command output, diffs, images, or complete custom-tool payloads.
+- Sending file contents, stdout/stderr, diffs, tool results, images, raw tool arguments, or complete custom-tool payloads. Bounded allowlisted full paths and bash commands are the deliberate exceptions, and may include absolute paths outside the project.
 - Browsing or switching historical sessions.
 - Remote `/new`, `/resume`, `/model`, `/settings`, or `/tree` support.
 - A hosted public-internet relay or direct exposure to the public internet. Reachable LAN and user-managed Tailscale connections are supported.
@@ -77,7 +77,7 @@ The first version should let one user:
 
 - User and assistant text appears in chronological order.
 - Assistant text is appended from text-delta events.
-- Tool calls appear as compact, always-collapsed status cards with no expand action.
+- Historical tool calls from the active-branch snapshot and new live tool calls appear as compact-by-default status cards in Pi order. A card is pressable only when its summary is visually truncated and the host already transmitted bounded detail. Pressing replaces the clipped summary in the same text area with the full path or command; pressing again collapses it. There is no visible show/hide label or fetch-more request.
 - A reconnecting/disconnected banner is always visible when applicable.
 - The app follows the newest item unless the user has intentionally scrolled upward.
 
@@ -182,7 +182,7 @@ The default tabs should be replaced with a small stack:
    - session/host title
    - connection and run-state indicator
    - conversation list
-   - compact tool cards
+   - compact-by-default tool cards with in-place expansion only for visually truncated summaries that have bounded detail
    - active dialog
    - comment composer
    - stop action while running
@@ -296,7 +296,7 @@ Every state-changing app command receives an acknowledgement with the same ID. U
 - Use ping/pong and a heartbeat timeout.
 - Retry with bounded exponential backoff while the app is foregrounded.
 - Re-authenticate using the in-memory pairing token.
-- On reconnect, request/receive a fresh snapshot instead of attempting complex event replay.
+- On reconnect, request/receive a fresh ordered snapshot of recent message and allowlisted tool-card items instead of attempting complex event replay.
 - The snapshot includes any still-pending generic dialogs so the app can resume them.
 - Dialogs already resolved in the terminal or app are omitted and must not reappear.
 - Stop retries after an explicit unpair, invalid token, or host shutdown.
@@ -324,6 +324,8 @@ Do not transmit:
 
 ### Tool projection
 
+The active-branch snapshot interleaves recent visible message items with allowlisted historical tool-card items. Historical cards are rebuilt from stored assistant tool calls in source order using the same projector as live events. Matching stored tool results provide only success/failure status; result content and details remain ignored. Calls without a stored result are represented as running.
+
 Default tool event:
 
 ```text
@@ -331,20 +333,23 @@ Default tool event:
   "toolCallId": "...",
   "name": "read",
   "title": "Read file",
-  "summary": "src/example.ts",
+  "summary": "example.ts",
+  "detail": "/Users/example/Documents/private/example.ts",
   "status": "running | succeeded | failed"
 }
 ```
 
-Built-in safe summaries:
+`detail` is optional, already present in the event, and limited to 4 KiB of normalized UTF-8 text. The app never requests additional detail. A card becomes locally expandable only when its compact summary is visually truncated and `detail` exists. Expansion replaces the summary text in place rather than adding a second block.
 
-- `read`: project-relative path, optional line range; never file contents.
-- `write` / `edit`: project-relative path and operation count; never new/old text or diff.
-- `bash`: a length-limited command preview and exit/cancel/error state; never stdout/stderr.
-- `grep` / `find` / `ls`: short query/path summary, never result contents.
-- unknown/custom tools: tool name and status only by default.
+Built-in safe projections:
 
-All strings need length limits and control-character normalization. Paths should be project-relative where possible; paths outside the project should be represented generically. Tool cards are always compact and non-expandable; there is no verbose or fetch-more mode in the MVP.
+- `read`: compact path and optional line range in `summary`; normalized absolute path in `detail`; never file contents.
+- `write` / `edit`: compact path and operation count in `summary`; normalized absolute path in `detail`; never new/old text or diff.
+- `bash`: length-limited command preview in `summary`, bounded normalized full command in `detail`, and exit/cancel/error state; never stdout/stderr.
+- `grep` / `find` / `ls`: short query/path summary and, when applicable, normalized absolute path detail; never result contents.
+- unknown/custom tools: tool name and status only by default, with empty summary and no detail.
+
+All strings have byte limits and control-character normalization. Project paths use project-relative summaries; external paths use a compact basename summary and may transmit their absolute path as detail. File contents, stdout/stderr, diffs, results, dedicated credential fields, and unknown-tool arguments are prohibited. There is no verbose result or fetch-more mode in the MVP; expansion reveals only the bounded `detail` already on the wire.
 
 ## 11. Security and privacy model
 
@@ -361,12 +366,15 @@ Controls:
 - explicit stop/unpair command
 - message size limits, schema validation, and rate limits
 - no arbitrary command endpoint
-- minimized/redacted event projection
-- no credential or thinking transmission
+- minimized/redacted event projection with 4 KiB tool-detail limits
+- no dedicated credential, raw result, or thinking transmission
 
-Known limitation:
+Known privacy costs and limitations:
 
-On a raw LAN, `ws://` provides no transport confidentiality. Anyone able to observe local traffic may read the projected conversation and token. A challenge-response exchange cannot solve this because subsequent traffic remains plaintext. When the selected endpoint is reached through Tailscale, the `ws://` traffic is carried inside Tailscale's encrypted tunnel. Direct public exposure remains unsupported.
+- Absolute path details can reveal usernames and directory layouts.
+- Full command details can contain inline credentials. The generic projector cannot reliably detect every shell secret, so users must treat projected commands as sensitive even though dedicated credential fields remain prohibited.
+- On a raw LAN, `ws://` provides no transport confidentiality. Anyone able to observe local traffic may read the projected conversation, token, paths, and commands. A challenge-response exchange cannot solve this because subsequent traffic remains plaintext.
+- When the selected endpoint is reached through Tailscale, the `ws://` traffic is carried inside Tailscale's encrypted tunnel. Direct public exposure remains unsupported.
 
 ## 12. Error behavior
 
@@ -415,8 +423,8 @@ Keep modules small, but do not introduce a root monorepo/shared package until pr
 
 - pairing token validation and authentication timeout
 - protocol parsing and payload limits
-- event projection/redaction for every built-in tool
-- unknown custom tools expose no arguments/results
+- event and active-branch snapshot projection/redaction for every built-in tool, including historical source ordering, absolute external paths, bounded full commands, and 4 KiB detail truncation
+- historical status uses stored result metadata only; raw outputs/results remain absent and unknown custom tools expose no arguments or detail
 - comment delivery selection (idle/steer/follow-up)
 - permission dialog bridge preserves the existing decision/cache/logging behavior
 - terminal/phone first-response-wins behavior
@@ -427,8 +435,8 @@ Keep modules small, but do not introduce a root monorepo/shared package until pr
 ### App
 
 - QR parser and permission states
-- reducer handling snapshot plus streaming deltas
-- tool cards are always compact, non-expandable, and never expect full tool content
+- reducer handling ordered historical message/tool snapshot items plus streaming deltas
+- tool cards render compactly by default, become pressable only when the summary visually truncates and transmitted detail exists, replace the summary in place without visible show/hide text, retain accessible expanded state/labels, and never expose output/result content
 - command acknowledgements/errors
 - reconnect and foreground/background transitions
 - reconnect restores only dialogs that are still pending
@@ -463,13 +471,15 @@ Each slice should remain runnable and demonstrable.
 3. Only one phone connects at a time.
 4. A busy-session comment defaults to `steer`; follow-up remains an explicit secondary action.
 5. Pairing survives backgrounding and temporary disconnects, but not a full app or Pi restart.
-6. Bash cards show the length-limited command that ran, but never its output.
+6. Bash cards show a compact command preview. If that preview is visually truncated, tapping the card may replace it in place with the bounded full command already transmitted; stdout/stderr and result content are never shown.
 7. Terminal and phone can both answer companion dialogs; the first valid response wins.
 8. iOS is the only required MVP platform. Keep ordinary Expo/React Native code portable so Android can be added later without redesign.
 9. The product and Pi command are named Pi Companion and `/companion`.
 10. Companion integrates with the existing permission system through a typed inter-extension dialog broker; it does not implement another permission gate.
 11. Mobile interactions preserve Pi behavior and ordering; UI enhancements may improve presentation but not change semantics.
-12. Tool cards are the deliberate mobile exception: always compact and non-expandable, with no raw output or verbose mode.
+12. Tool cards are compact by default. Only visually truncated summaries with already-transmitted detail expand, replacing the summary in place without a visible show/hide control. There is no fetch-more mode, and expansion never reveals raw output or results.
+13. This unreleased MVP revises protocol v1 in lockstep across host and app to add optional bounded tool `detail` and ordered historical tool cards in snapshots; a protocol v2 is not required.
+14. Pairing or reconnecting restores recent active-branch tool cards in assistant source order. Stored tool results supply status only and never result content.
 
 ## 17. Remaining open decisions
 

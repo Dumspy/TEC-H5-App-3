@@ -5,8 +5,9 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { createSessionSnapshot } from "./project-session.js";
 
-test("snapshot projects only visible user and assistant text", () => {
+test("snapshot preserves ordered messages and allowlisted historical tool cards", () => {
   const ctx = {
+    cwd: "/workspace/project",
     sessionManager: {
       getSessionId: () => "session-1",
       getBranch: () => [
@@ -30,7 +31,18 @@ test("snapshot projects only visible user and assistant text", () => {
             content: [
               { type: "thinking", thinking: "private reasoning" },
               { type: "text", text: "Visible response" },
-              { type: "toolCall", id: "call-1", name: "read", arguments: { path: "/secret" } },
+              {
+                type: "toolCall",
+                id: "call-1",
+                name: "read",
+                arguments: { path: "/private/secret.txt", content: "private file content" },
+              },
+              {
+                type: "toolCall",
+                id: "call-2",
+                name: "deploy_secret",
+                arguments: { token: "provider-credential" },
+              },
             ],
             timestamp: 20,
           },
@@ -40,8 +52,23 @@ test("snapshot projects only visible user and assistant text", () => {
           id: "tool-1",
           message: {
             role: "toolResult",
+            toolCallId: "call-1",
+            toolName: "read",
             content: [{ type: "text", text: "private tool output" }],
+            isError: false,
             timestamp: 30,
+          },
+        },
+        {
+          type: "message",
+          id: "tool-2",
+          message: {
+            role: "toolResult",
+            toolCallId: "call-2",
+            toolName: "deploy_secret",
+            content: [{ type: "text", text: "private custom output" }],
+            isError: true,
+            timestamp: 31,
           },
         },
       ],
@@ -51,11 +78,53 @@ test("snapshot projects only visible user and assistant text", () => {
 
   const snapshot = createSessionSnapshot(ctx, { host: "test-host" });
 
-  assert.deepEqual(snapshot.messages, [
-    { id: "user-1", role: "user", text: "Visible request", timestamp: 10 },
-    { id: "assistant-1", role: "assistant", text: "Visible response", timestamp: 20 },
+  assert.deepEqual(snapshot.items, [
+    {
+      kind: "message",
+      message: { id: "user-1", role: "user", text: "Visible request", timestamp: 10 },
+    },
+    {
+      kind: "message",
+      message: {
+        id: "assistant-1",
+        role: "assistant",
+        text: "Visible response",
+        timestamp: 20,
+      },
+    },
+    {
+      kind: "tool",
+      tool: {
+        toolCallId: "call-1",
+        name: "read",
+        title: "Read file",
+        summary: "secret.txt",
+        detail: "/private/secret.txt",
+        status: "succeeded",
+      },
+    },
+    {
+      kind: "tool",
+      tool: {
+        toolCallId: "call-2",
+        name: "deploy_secret",
+        title: "deploy_secret",
+        summary: "",
+        status: "failed",
+      },
+    },
   ]);
-  assert.equal(JSON.stringify(snapshot).includes("private reasoning"), false);
-  assert.equal(JSON.stringify(snapshot).includes("private tool output"), false);
-  assert.equal(JSON.stringify(snapshot).includes("/secret"), false);
+
+  const serialized = JSON.stringify(snapshot);
+  assert.equal(serialized.includes("/private/secret.txt"), true);
+  for (const secret of [
+    "private-image-data",
+    "private reasoning",
+    "private file content",
+    "private tool output",
+    "provider-credential",
+    "private custom output",
+  ]) {
+    assert.equal(serialized.includes(secret), false, `leaked ${secret}`);
+  }
 });

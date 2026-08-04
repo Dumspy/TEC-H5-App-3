@@ -4,6 +4,9 @@ import type {
   MessageStartedPayload,
   RunState,
   SessionSnapshotPayload,
+  ToolCompletedPayload,
+  ToolStartedPayload,
+  ToolStatus,
 } from '@/src/protocol/protocol';
 
 export type ConversationMessageStatus = 'streaming' | 'completed' | 'aborted' | 'failed';
@@ -16,10 +19,23 @@ export interface ConversationMessage {
   status: ConversationMessageStatus;
 }
 
+export interface ConversationTool {
+  toolCallId: string;
+  name: string;
+  title: string;
+  summary: string;
+  detail?: string;
+  status: ToolStatus;
+}
+
+export type ConversationItem =
+  | { kind: 'message'; message: ConversationMessage }
+  | { kind: 'tool'; tool: ConversationTool };
+
 export interface SessionControllerState {
   session: SessionSnapshotPayload['session'];
   runState: RunState;
-  messages: ConversationMessage[];
+  items: ConversationItem[];
   truncated: boolean;
 }
 
@@ -28,13 +44,22 @@ export type SessionAction =
   | { type: 'session.state'; runState: RunState }
   | { type: 'message.started'; payload: MessageStartedPayload }
   | { type: 'message.deltas'; deltas: MessageDeltaPayload[] }
-  | { type: 'message.completed'; payload: MessageCompletedPayload };
+  | { type: 'message.completed'; payload: MessageCompletedPayload }
+  | { type: 'tool.started'; payload: ToolStartedPayload }
+  | { type: 'tool.completed'; payload: ToolCompletedPayload };
 
 export function createSessionState(snapshot: SessionSnapshotPayload): SessionControllerState {
   return {
     session: snapshot.session,
     runState: snapshot.runState,
-    messages: snapshot.messages.map((message) => ({ ...message, status: 'completed' })),
+    items: snapshot.items.map((item): ConversationItem =>
+      item.kind === 'message'
+        ? {
+            kind: 'message',
+            message: { ...item.message, status: 'completed' },
+          }
+        : { kind: 'tool', tool: item.tool },
+    ),
     truncated: snapshot.truncated,
   };
 }
@@ -52,65 +77,120 @@ export function sessionReducer(
     case 'message.started':
       return {
         ...state,
-        messages: upsertStartedMessage(state.messages, action.payload),
+        items: upsertStartedMessage(state.items, action.payload),
       };
     case 'message.deltas':
       return {
         ...state,
-        messages: action.deltas.reduce(applyDelta, state.messages),
+        items: action.deltas.reduce(applyDelta, state.items),
       };
     case 'message.completed':
       return {
         ...state,
-        messages: state.messages.map((message) =>
-          message.id === action.payload.messageId
+        items: state.items.map((item) =>
+          item.kind === 'message' && item.message.id === action.payload.messageId
             ? {
-                ...message,
-                text: action.payload.text,
-                status: action.payload.status,
+                kind: 'message',
+                message: {
+                  ...item.message,
+                  text: action.payload.text,
+                  status: action.payload.status,
+                },
               }
-            : message,
+            : item,
         ),
+      };
+    case 'tool.started':
+      return {
+        ...state,
+        items: upsertTool(state.items, action.payload),
+      };
+    case 'tool.completed':
+      return {
+        ...state,
+        items: updateTool(state.items, action.payload),
       };
   }
 }
 
 function upsertStartedMessage(
-  messages: ConversationMessage[],
+  items: ConversationItem[],
   payload: MessageStartedPayload,
-): ConversationMessage[] {
-  const index = messages.findIndex((message) => message.id === payload.message.id);
-  const started: ConversationMessage = { ...payload.message, status: 'streaming' };
-  if (index === -1) return [...messages, started];
+): ConversationItem[] {
+  const index = items.findIndex(
+    (item) => item.kind === 'message' && item.message.id === payload.message.id,
+  );
+  const started: ConversationItem = {
+    kind: 'message',
+    message: { ...payload.message, status: 'streaming' },
+  };
+  if (index === -1) return [...items, started];
 
-  const next = [...messages];
+  const next = [...items];
   next[index] = started;
   return next;
 }
 
-function applyDelta(
-  messages: ConversationMessage[],
-  payload: MessageDeltaPayload,
-): ConversationMessage[] {
-  const index = messages.findIndex((message) => message.id === payload.messageId);
+function applyDelta(items: ConversationItem[], payload: MessageDeltaPayload): ConversationItem[] {
+  const index = items.findIndex(
+    (item) => item.kind === 'message' && item.message.id === payload.messageId,
+  );
   if (index === -1) {
     return [
-      ...messages,
+      ...items,
       {
-        id: payload.messageId,
-        role: 'assistant',
-        text: payload.delta,
-        timestamp: payload.timestamp,
-        status: 'streaming',
+        kind: 'message',
+        message: {
+          id: payload.messageId,
+          role: 'assistant',
+          text: payload.delta,
+          timestamp: payload.timestamp,
+          status: 'streaming',
+        },
       },
     ];
   }
 
-  const next = [...messages];
+  const item = items[index];
+  if (item.kind !== 'message') return items;
+
+  const next = [...items];
   next[index] = {
-    ...next[index],
-    text: next[index].text + payload.delta,
-    status: 'streaming',
+    kind: 'message',
+    message: {
+      ...item.message,
+      text: item.message.text + payload.delta,
+      status: 'streaming',
+    },
   };
   return next;
+}
+
+function upsertTool(items: ConversationItem[], payload: ToolStartedPayload): ConversationItem[] {
+  const index = items.findIndex(
+    (item) => item.kind === 'tool' && item.tool.toolCallId === payload.toolCallId,
+  );
+  const started: ConversationItem = { kind: 'tool', tool: payload };
+  if (index === -1) return [...items, started];
+
+  const next = [...items];
+  next[index] = started;
+  return next;
+}
+
+function updateTool(items: ConversationItem[], payload: ToolCompletedPayload): ConversationItem[] {
+  return items.map((item) =>
+    item.kind === 'tool' && item.tool.toolCallId === payload.toolCallId
+      ? {
+          kind: 'tool',
+          tool: {
+            ...item.tool,
+            ...payload,
+            ...(payload.detail === undefined && item.tool.detail
+              ? { detail: item.tool.detail }
+              : {}),
+          },
+        }
+      : item,
+  );
 }

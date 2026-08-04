@@ -12,6 +12,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AssistantMarkdown } from '@/src/components/assistant-markdown';
+import { ToolCard } from '@/src/components/tool-card';
 import type { RunState } from '@/src/protocol/protocol';
 import { useConnection, type ConnectionStatus } from '@/src/state/connection-context';
 
@@ -47,8 +48,9 @@ export default function SessionScreen() {
     shouldFollowRef.current = distanceFromBottom < 80;
   };
 
-  const visibleMessages = session?.messages.filter(
-    (message) => message.text.length > 0 || message.status === 'streaming',
+  const visibleItems = session?.items.filter(
+    (item) =>
+      item.kind === 'tool' || item.message.text.length > 0 || item.message.status === 'streaming',
   );
 
   return (
@@ -108,37 +110,46 @@ export default function SessionScreen() {
             ) : null}
 
             <Text style={styles.sectionTitle}>CONVERSATION</Text>
-            {visibleMessages?.length ? (
-              visibleMessages.map((message) => (
-                <View
-                  key={message.id}
-                  style={[
-                    styles.messageCard,
-                    message.role === 'user' ? styles.userMessage : styles.assistantMessage,
-                  ]}>
-                  <View style={styles.messageHeading}>
-                    <Text style={styles.messageRole}>{message.role === 'user' ? 'YOU' : 'PI'}</Text>
-                    {message.status === 'streaming' ? (
-                      <Text style={styles.streamingLabel}>STREAMING</Text>
+            {visibleItems?.length ? (
+              visibleItems.map((item) => {
+                if (item.kind === 'tool') {
+                  return <ToolCard key={`tool-${item.tool.toolCallId}`} tool={item.tool} />;
+                }
+
+                const message = item.message;
+                return (
+                  <View
+                    key={`message-${message.id}`}
+                    style={[
+                      styles.messageCard,
+                      message.role === 'user' ? styles.userMessage : styles.assistantMessage,
+                    ]}>
+                    <View style={styles.messageHeading}>
+                      <Text style={styles.messageRole}>
+                        {message.role === 'user' ? 'YOU' : 'PI'}
+                      </Text>
+                      {message.status === 'streaming' ? (
+                        <Text style={styles.streamingLabel}>STREAMING</Text>
+                      ) : null}
+                    </View>
+                    {message.text ? (
+                      message.role === 'assistant' ? (
+                        <AssistantMarkdown text={message.text} />
+                      ) : (
+                        <Text style={styles.messageText}>{message.text}</Text>
+                      )
+                    ) : (
+                      <Text style={styles.streamingPlaceholder}>Waiting for response…</Text>
+                    )}
+                    {message.status === 'aborted' ? (
+                      <Text style={styles.completionWarning}>Response aborted</Text>
+                    ) : null}
+                    {message.status === 'failed' ? (
+                      <Text style={styles.completionWarning}>Response failed</Text>
                     ) : null}
                   </View>
-                  {message.text ? (
-                    message.role === 'assistant' ? (
-                      <AssistantMarkdown text={message.text} />
-                    ) : (
-                      <Text style={styles.messageText}>{message.text}</Text>
-                    )
-                  ) : (
-                    <Text style={styles.streamingPlaceholder}>Waiting for response…</Text>
-                  )}
-                  {message.status === 'aborted' ? (
-                    <Text style={styles.completionWarning}>Response aborted</Text>
-                  ) : null}
-                  {message.status === 'failed' ? (
-                    <Text style={styles.completionWarning}>Response failed</Text>
-                  ) : null}
-                </View>
-              ))
+                );
+              })
             ) : (
               <View style={styles.emptyCard}>
                 <Text style={styles.emptyTitle}>Connected</Text>
