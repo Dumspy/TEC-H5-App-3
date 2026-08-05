@@ -115,6 +115,8 @@ test("snapshot preserves ordered messages and allowlisted historical tool cards"
     },
   ]);
 
+  assert.deepEqual(snapshot.dialogs, []);
+
   const serialized = JSON.stringify(snapshot);
   assert.equal(serialized.includes("/private/secret.txt"), true);
   for (const secret of [
@@ -127,4 +129,38 @@ test("snapshot preserves ordered messages and allowlisted historical tool cards"
   ]) {
     assert.equal(serialized.includes(secret), false, `leaked ${secret}`);
   }
+});
+
+test("pending dialogs make the snapshot waiting-for-input without exposing responders", () => {
+  const ctx = {
+    cwd: "/workspace/project",
+    sessionManager: {
+      getSessionId: () => "session-1",
+      getBranch: () => [],
+    },
+    isIdle: () => false,
+  } as unknown as ExtensionContext;
+
+  const snapshot = createSessionSnapshot(ctx, {
+    host: "test-host",
+    dialogs: [
+      {
+        dialogId: "dialog-1",
+        kind: "input",
+        title: "What should I do instead?",
+        placeholder: "Leave empty to just block",
+      },
+    ],
+  });
+
+  assert.equal(snapshot.runState, "waiting-for-input");
+  assert.deepEqual(snapshot.dialogs, [
+    {
+      dialogId: "dialog-1",
+      kind: "input",
+      title: "What should I do instead?",
+      placeholder: "Leave empty to just block",
+    },
+  ]);
+  assert.equal(JSON.stringify(snapshot).includes("respond"), false);
 });

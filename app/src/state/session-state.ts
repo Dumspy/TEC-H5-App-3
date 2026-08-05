@@ -2,6 +2,7 @@ import type {
   MessageCompletedPayload,
   MessageDeltaPayload,
   MessageStartedPayload,
+  DialogOpenedPayload,
   RunState,
   SessionSnapshotPayload,
   ToolCompletedPayload,
@@ -36,6 +37,7 @@ export interface SessionControllerState {
   session: SessionSnapshotPayload['session'];
   runState: RunState;
   items: ConversationItem[];
+  dialogs: DialogOpenedPayload[];
   truncated: boolean;
 }
 
@@ -46,7 +48,9 @@ export type SessionAction =
   | { type: 'message.deltas'; deltas: MessageDeltaPayload[] }
   | { type: 'message.completed'; payload: MessageCompletedPayload }
   | { type: 'tool.started'; payload: ToolStartedPayload }
-  | { type: 'tool.completed'; payload: ToolCompletedPayload };
+  | { type: 'tool.completed'; payload: ToolCompletedPayload }
+  | { type: 'dialog.opened'; payload: DialogOpenedPayload }
+  | { type: 'dialog.resolved'; dialogId: string };
 
 export function createSessionState(snapshot: SessionSnapshotPayload): SessionControllerState {
   return {
@@ -60,6 +64,7 @@ export function createSessionState(snapshot: SessionSnapshotPayload): SessionCon
           }
         : { kind: 'tool', tool: item.tool },
     ),
+    dialogs: snapshot.dialogs,
     truncated: snapshot.truncated,
   };
 }
@@ -110,7 +115,29 @@ export function sessionReducer(
         ...state,
         items: updateTool(state.items, action.payload),
       };
+    case 'dialog.opened':
+      return {
+        ...state,
+        runState: 'waiting-for-input',
+        dialogs: upsertDialog(state.dialogs, action.payload),
+      };
+    case 'dialog.resolved':
+      return {
+        ...state,
+        dialogs: state.dialogs.filter((dialog) => dialog.dialogId !== action.dialogId),
+      };
   }
+}
+
+function upsertDialog(
+  dialogs: DialogOpenedPayload[],
+  opened: DialogOpenedPayload,
+): DialogOpenedPayload[] {
+  const index = dialogs.findIndex((dialog) => dialog.dialogId === opened.dialogId);
+  if (index === -1) return [...dialogs, opened];
+  const next = [...dialogs];
+  next[index] = opened;
+  return next;
 }
 
 function upsertStartedMessage(

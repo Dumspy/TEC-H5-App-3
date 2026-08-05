@@ -1,6 +1,13 @@
 export const PROTOCOL_VERSION = 1 as const;
 export const MAX_MESSAGE_TEXT_LENGTH = 65_536;
 export const MAX_COMMENT_TEXT_BYTES = 8 * 1024;
+export const MAX_DIALOG_ID_BYTES = 128;
+export const MAX_DIALOG_TITLE_BYTES = 16 * 1024;
+export const MAX_DIALOG_MESSAGE_BYTES = 8 * 1024;
+export const MAX_DIALOG_INPUT_BYTES = 8 * 1024;
+export const MAX_DIALOG_OPTION_BYTES = 1024;
+export const MAX_DIALOG_OPTIONS = 32;
+export const MAX_PENDING_DIALOGS = 32;
 export const MAX_TOOL_NAME_LENGTH = 64;
 export const MAX_TOOL_TITLE_LENGTH = 80;
 export const MAX_TOOL_SUMMARY_LENGTH = 256;
@@ -17,7 +24,9 @@ export interface WireEnvelope<TType extends string = string, TPayload = unknown>
 export type RunState = 'idle' | 'running' | 'waiting-for-input';
 export type MessageCompletionStatus = 'completed' | 'aborted' | 'failed';
 export type CommentDeliveryMode = 'auto' | 'steer' | 'followUp';
-export type InteractionCommandType = 'comment.send' | 'run.abort';
+export type InteractionCommandType = 'comment.send' | 'run.abort' | 'dialog.respond';
+export type DialogValue = string | boolean;
+export type DialogKind = 'select' | 'confirm' | 'input' | 'editor';
 
 export interface PairAcceptedPayload {
   sessionId: string;
@@ -43,6 +52,7 @@ export interface SessionSnapshotPayload {
   };
   runState: RunState;
   items: SnapshotItem[];
+  dialogs: DialogOpenedPayload[];
   truncated: boolean;
 }
 
@@ -85,6 +95,25 @@ export interface ToolCompletedPayload extends Omit<ToolSnapshotPayload, 'status'
   status: 'succeeded' | 'failed';
 }
 
+export interface DialogOption {
+  label: string;
+  value: DialogValue;
+}
+
+export interface DialogOpenedPayload {
+  dialogId: string;
+  kind: DialogKind;
+  title: string;
+  message?: string;
+  options?: DialogOption[];
+  prefill?: string;
+  placeholder?: string;
+}
+
+export interface DialogResolvedPayload {
+  dialogId: string;
+}
+
 export interface CommandAckPayload {
   commandType: InteractionCommandType;
   status: 'accepted' | 'rejected';
@@ -106,6 +135,8 @@ export type ServerMessage =
   | WireEnvelope<'message.completed', MessageCompletedPayload>
   | WireEnvelope<'tool.started', ToolStartedPayload>
   | WireEnvelope<'tool.completed', ToolCompletedPayload>
+  | WireEnvelope<'dialog.opened', DialogOpenedPayload>
+  | WireEnvelope<'dialog.resolved', DialogResolvedPayload>
   | WireEnvelope<'command.ack', CommandAckPayload>
   | WireEnvelope<'protocol.error', ProtocolErrorPayload>;
 
@@ -126,6 +157,19 @@ export function createCommentCommand(
 
 export function createAbortCommand(): WireEnvelope<'run.abort', Record<string, never>> {
   return createClientEnvelope('run.abort', {});
+}
+
+export function createDialogResponse(
+  dialogId: string,
+  value: DialogValue,
+): WireEnvelope<'dialog.respond', { dialogId: string; value: DialogValue }> {
+  if (!isLimitedUtf8String(dialogId, MAX_DIALOG_ID_BYTES, false)) {
+    throw new Error('The dialog is no longer valid.');
+  }
+  if (!isDialogValue(value, MAX_DIALOG_INPUT_BYTES)) {
+    throw new Error('The dialog response is too large.');
+  }
+  return createClientEnvelope('dialog.respond', { dialogId, value });
 }
 
 export function parseServerMessage(raw: string): ServerMessage {
@@ -219,6 +263,23 @@ export function parseServerMessage(raw: string): ServerMessage {
     return value as unknown as ServerMessage;
   }
 
+  if (value.type === 'dialog.opened') {
+    if (!isDialogOpened(value.payload)) {
+      throw new Error('The host sent an invalid dialog request.');
+    }
+    return value as unknown as ServerMessage;
+  }
+
+  if (value.type === 'dialog.resolved') {
+    if (
+      !hasExactFields(value.payload, ['dialogId']) ||
+      !isLimitedUtf8String(value.payload.dialogId, MAX_DIALOG_ID_BYTES, false)
+    ) {
+      throw new Error('The host sent an invalid dialog resolution.');
+    }
+    return value as unknown as ServerMessage;
+  }
+
   if (value.type === 'command.ack') {
     if (!isCommandAck(value.payload)) {
       throw new Error('The host sent an invalid command acknowledgement.');
@@ -261,7 +322,9 @@ function isCommandAck(value: unknown): value is CommandAckPayload {
   return (
     (fields.length === 2 || fields.length === 3) &&
     fields.every((field) => allowedFields.has(field)) &&
-    (value.commandType === 'comment.send' || value.commandType === 'run.abort') &&
+    (value.commandType === 'comment.send' ||
+      value.commandType === 'run.abort' ||
+      value.commandType === 'dialog.respond') &&
     (value.status === 'accepted' || value.status === 'rejected') &&
     (value.message === undefined || isLimitedString(value.message, 512))
   );
@@ -274,10 +337,16 @@ function isSessionSnapshot(value: unknown): value is SessionSnapshotPayload {
   }
   if (value.session.name !== undefined && !isLimitedString(value.session.name, 120)) return false;
   if (!isRunState(value.runState)) return false;
-  if (typeof value.truncated !== 'boolean' || !Array.isArray(value.items)) return false;
-  if (value.items.length > 100) return false;
+  if (
+    typeof value.truncated !== 'boolean' ||
+    !Array.isArray(value.items) ||
+    !Array.isArray(value.dialogs)
+  ) {
+    return false;
+  }
+  if (value.items.length > 100 || value.dialogs.length > MAX_PENDING_DIALOGS) return false;
 
-  return value.items.every(isSnapshotItem);
+  return value.items.every(isSnapshotItem) && value.dialogs.every(isDialogOpened);
 }
 
 function isSnapshotItem(value: unknown): value is SnapshotItem {
@@ -331,6 +400,71 @@ function isToolStatus(value: unknown): value is ToolStatus {
   return value === 'running' || value === 'succeeded' || value === 'failed';
 }
 
+function isDialogOpened(value: unknown): value is DialogOpenedPayload {
+  if (!isRecord(value)) return false;
+  const allowed = new Set([
+    'dialogId',
+    'kind',
+    'title',
+    'message',
+    'options',
+    'prefill',
+    'placeholder',
+  ]);
+  if (!Object.keys(value).every((field) => allowed.has(field))) return false;
+  if (
+    !isLimitedUtf8String(value.dialogId, MAX_DIALOG_ID_BYTES, false) ||
+    !isDialogKind(value.kind) ||
+    !isLimitedUtf8String(value.title, MAX_DIALOG_TITLE_BYTES, false)
+  ) {
+    return false;
+  }
+  if (
+    value.message !== undefined &&
+    !isLimitedUtf8String(value.message, MAX_DIALOG_MESSAGE_BYTES, true)
+  ) {
+    return false;
+  }
+  if (
+    value.prefill !== undefined &&
+    !isLimitedUtf8String(value.prefill, MAX_DIALOG_INPUT_BYTES, true)
+  ) {
+    return false;
+  }
+  if (
+    value.placeholder !== undefined &&
+    !isLimitedUtf8String(value.placeholder, MAX_DIALOG_OPTION_BYTES, true)
+  ) {
+    return false;
+  }
+
+  if (value.kind === 'select' || value.kind === 'confirm') {
+    return (
+      Array.isArray(value.options) &&
+      value.options.length > 0 &&
+      value.options.length <= MAX_DIALOG_OPTIONS &&
+      value.options.every(isDialogOption)
+    );
+  }
+  return value.options === undefined;
+}
+
+function isDialogOption(value: unknown): value is DialogOption {
+  return (
+    hasExactFields(value, ['label', 'value']) &&
+    isLimitedUtf8String(value.label, MAX_DIALOG_OPTION_BYTES, false) &&
+    isDialogValue(value.value, MAX_DIALOG_OPTION_BYTES)
+  );
+}
+
+function isDialogValue(value: unknown, maxBytes: number): value is DialogValue {
+  return typeof value === 'boolean' || isLimitedUtf8String(value, maxBytes, true);
+}
+
+function isDialogKind(value: unknown): value is DialogKind {
+  return value === 'select' || value === 'confirm' || value === 'input' || value === 'editor';
+}
+
 function isText(value: unknown, allowEmpty: boolean): value is string {
   return (
     typeof value === 'string' &&
@@ -343,12 +477,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function hasExactFields(value: unknown, expected: string[]): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  const fields = Object.keys(value);
+  return fields.length === expected.length && expected.every((field) => fields.includes(field));
+}
+
 function isLimitedString(value: unknown, maxLength: number): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= maxLength;
 }
 
-function isLimitedUtf8String(value: unknown, maxBytes: number): value is string {
-  return typeof value === 'string' && value.length > 0 && utf8ByteLength(value) <= maxBytes;
+function isLimitedUtf8String(
+  value: unknown,
+  maxBytes: number,
+  allowEmpty = false,
+): value is string {
+  return (
+    typeof value === 'string' &&
+    (allowEmpty || value.length > 0) &&
+    utf8ByteLength(value) <= maxBytes
+  );
 }
 
 function utf8ByteLength(value: string): number {

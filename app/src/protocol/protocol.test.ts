@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   createAbortCommand,
   createCommentCommand,
+  createDialogResponse,
   MAX_COMMENT_TEXT_BYTES,
   MAX_TOOL_DETAIL_LENGTH,
   parseServerMessage,
@@ -58,6 +59,18 @@ test('parses session, message, and compact tool events', () => {
         status: 'succeeded',
       }),
     ),
+    parseServerMessage(
+      envelope('dialog.opened', {
+        dialogId: 'dialog-1',
+        kind: 'select',
+        title: 'Permission required',
+        options: [
+          { label: 'Yes', value: 'Yes' },
+          { label: 'No', value: 'No' },
+        ],
+      }),
+    ),
+    parseServerMessage(envelope('dialog.resolved', { dialogId: 'dialog-1' })),
   ];
 
   assert.equal(
@@ -73,6 +86,8 @@ test('parses session, message, and compact tool events', () => {
       'message.completed',
       'tool.started',
       'tool.completed',
+      'dialog.opened',
+      'dialog.resolved',
     ],
   );
 });
@@ -80,6 +95,7 @@ test('parses session, message, and compact tool events', () => {
 test('creates bounded interaction commands and parses acknowledgements', () => {
   const comment = createCommentCommand('Please focus on tests', 'auto');
   const abort = createAbortCommand();
+  const dialogResponse = createDialogResponse('dialog-1', '');
   const acknowledgement = parseServerMessage(
     envelope('command.ack', {
       commandType: 'comment.send',
@@ -92,6 +108,8 @@ test('creates bounded interaction commands and parses acknowledgements', () => {
   assert.deepEqual(comment.payload, { text: 'Please focus on tests', mode: 'auto' });
   assert.equal(abort.type, 'run.abort');
   assert.deepEqual(abort.payload, {});
+  assert.equal(dialogResponse.type, 'dialog.respond');
+  assert.deepEqual(dialogResponse.payload, { dialogId: 'dialog-1', value: '' });
   assert.equal(acknowledgement.type, 'command.ack');
 
   assert.throws(() => createCommentCommand('   ', 'auto'), /Enter a comment/);
@@ -130,6 +148,14 @@ test('parses ordered historical message and tool snapshot items', () => {
           },
         },
       ],
+      dialogs: [
+        {
+          dialogId: 'dialog-1',
+          kind: 'input',
+          title: 'What should I do instead?',
+          placeholder: 'Leave empty to just block',
+        },
+      ],
       truncated: false,
     }),
   );
@@ -140,6 +166,10 @@ test('parses ordered historical message and tool snapshot items', () => {
       ? message.payload.items.map((item) => item.kind)
       : [],
     ['message', 'tool'],
+  );
+  assert.equal(
+    message.type === 'session.snapshot' ? message.payload.dialogs[0]?.dialogId : undefined,
+    'dialog-1',
   );
 });
 
@@ -162,6 +192,19 @@ test('rejects malformed streaming payloads', () => {
   assert.throws(
     () => parseServerMessage(envelope('session.state', { runState: 'thinking' })),
     /invalid session state/,
+  );
+  assert.throws(
+    () =>
+      parseServerMessage(
+        envelope('dialog.opened', {
+          dialogId: 'dialog-1',
+          kind: 'select',
+          title: 'Permission required',
+          options: [{ label: 'Yes', value: 'Maybe' }],
+          rawArguments: { command: 'private' },
+        }),
+      ),
+    /invalid dialog request/,
   );
   assert.throws(
     () =>

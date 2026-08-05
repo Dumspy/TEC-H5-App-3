@@ -1,7 +1,7 @@
 import type {
   CommandAckPayload,
   CommentDeliveryMode,
-  InteractionCommand,
+  PiInteractionCommand,
 } from "./protocol.js";
 
 export interface InteractionActions {
@@ -18,7 +18,7 @@ export interface InteractionActions {
  * Transcript and run-state changes continue to arrive through Pi lifecycle events.
  */
 export function executeInteractionCommand(
-  command: InteractionCommand,
+  command: PiInteractionCommand,
   actions: InteractionActions,
 ): CommandAckPayload {
   if (command.type === "run.abort") {

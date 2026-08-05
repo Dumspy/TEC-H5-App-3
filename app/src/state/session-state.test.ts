@@ -12,6 +12,7 @@ const snapshot = {
       message: { id: 'user-1', role: 'user' as const, text: 'Question', timestamp: 10 },
     },
   ],
+  dialogs: [],
   truncated: false,
 };
 
@@ -148,6 +149,36 @@ test('interleaves compact tool cards and updates completion status in place', ()
     },
   });
   assert.deepEqual(Object.keys(state?.items.at(-1) ?? {}), ['kind', 'tool']);
+});
+
+test('queues dialogs in creation order and removes only the resolved dialog', () => {
+  let state = sessionReducer(undefined, { type: 'snapshot', snapshot });
+  state = sessionReducer(state, {
+    type: 'dialog.opened',
+    payload: {
+      dialogId: 'dialog-1',
+      kind: 'select',
+      title: 'Permission required',
+      options: [
+        { label: 'Yes', value: 'Yes' },
+        { label: 'No', value: 'No' },
+      ],
+    },
+  });
+  state = sessionReducer(state, {
+    type: 'dialog.opened',
+    payload: {
+      dialogId: 'dialog-2',
+      kind: 'input',
+      title: 'What should I do instead?',
+    },
+  });
+
+  assert.equal(state?.runState, 'waiting-for-input');
+  assert.deepEqual(state?.dialogs.map((dialog) => dialog.dialogId), ['dialog-1', 'dialog-2']);
+
+  state = sessionReducer(state, { type: 'dialog.resolved', dialogId: 'dialog-1' });
+  assert.deepEqual(state?.dialogs.map((dialog) => dialog.dialogId), ['dialog-2']);
 });
 
 test('does not invent a tool card when its start event was missed', () => {

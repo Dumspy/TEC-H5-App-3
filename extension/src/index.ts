@@ -14,6 +14,7 @@ import {
 } from "./pairing.js";
 import { executeInteractionCommand } from "./interaction.js";
 import { LiveSessionProjector } from "./live-session.js";
+import { PermissionDialogBridge } from "./permission-dialog-bridge.js";
 import { createSessionSnapshot } from "./project-session.js";
 import { CompanionServer } from "./server.js";
 import { renderTerminalQr } from "./terminal-qr.js";
@@ -37,6 +38,16 @@ export default function companionExtension(pi: ExtensionAPI) {
   const tools = new ToolProjector((event) => {
     runtime?.server.publish(event.type, event.payload);
   });
+  const dialogs = new PermissionDialogBridge(pi, {
+    onOpened: (dialog) => {
+      runtime?.server.publish("dialog.opened", dialog);
+      publishCurrentRunState();
+    },
+    onResolved: (dialogId) => {
+      runtime?.server.publish("dialog.resolved", { dialogId });
+      publishCurrentRunState();
+    },
+  });
 
   pi.on("message_start", (event) => liveSession.onMessageStart(event));
   pi.on("message_update", (event) => liveSession.onMessageUpdate(event));
@@ -44,12 +55,14 @@ export default function companionExtension(pi: ExtensionAPI) {
   pi.on("tool_execution_start", (event, ctx) => tools.onToolExecutionStart(event, ctx.cwd));
   pi.on("tool_execution_end", (event) => tools.onToolExecutionEnd(event));
   pi.on("agent_start", () => {
-    runtime?.server.publish("session.state", { runState: "running" as const });
-  });
-  pi.on("agent_settled", (_event, ctx) => {
     runtime?.server.publish("session.state", {
-      runState: ctx.isIdle() ? ("idle" as const) : ("running" as const),
+      runState: dialogs.hasPendingDialogs()
+        ? ("waiting-for-input" as const)
+        : ("running" as const),
     });
+  });
+  pi.on("agent_settled", () => {
+    publishCurrentRunState();
   });
 
   pi.registerCommand("companion", {
@@ -109,13 +122,16 @@ export default function companionExtension(pi: ExtensionAPI) {
             createSessionSnapshot(ctx, {
               sessionName: pi.getSessionName(),
               host: hostname(),
+              dialogs: dialogs.getPendingDialogs(),
             }),
           onCommand: (command) =>
-            executeInteractionCommand(command, {
-              isIdle: () => ctx.isIdle(),
-              sendUserMessage: (text, options) => pi.sendUserMessage(text, options),
-              abort: () => ctx.abort(),
-            }),
+            command.type === "dialog.respond"
+              ? dialogs.respond(command)
+              : executeInteractionCommand(command, {
+                  isIdle: () => ctx.isIdle(),
+                  sendUserMessage: (text, options) => pi.sendUserMessage(text, options),
+                  abort: () => ctx.abort(),
+                }),
           onControllerConnected: () => {
             const current = runtime;
             if (current && current.server === server) renderRuntime(current);
@@ -151,8 +167,20 @@ export default function companionExtension(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
+    dialogs.dispose();
     await stopCompanion(ctx, "Pi session ended.");
   });
+
+  function publishCurrentRunState(): void {
+    if (!runtime) return;
+    runtime.server.publish("session.state", {
+      runState: dialogs.hasPendingDialogs()
+        ? ("waiting-for-input" as const)
+        : runtime.ctx.isIdle()
+          ? ("idle" as const)
+          : ("running" as const),
+    });
+  }
 
   async function stopCompanion(ctx: ExtensionContext, reason: string): Promise<void> {
     liveSession.reset();

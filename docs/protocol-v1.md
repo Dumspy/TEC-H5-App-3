@@ -1,10 +1,10 @@
 # Pi Companion protocol v1
 
-Status: Implemented through delivery slice 4
+Status: Implemented through delivery slice 5
 
 Transport: UTF-8 JSON messages over one authenticated WebSocket
 
-This document is the canonical wire contract through delivery slice 4. Because the MVP is unreleased, slices 3 and 4 revise protocol v1 in lockstep across the extension and app; a protocol v2 is not required. Slice 3 added optional bounded tool detail and ordered historical tool cards in snapshots. Slice 4 adds the explicitly allowlisted comment and abort commands plus correlated acknowledgements. Later slices may add the message types already reserved in `docs/design.md`, but must retain the versioned envelope and authentication ordering.
+This document is the canonical wire contract through delivery slice 5. Because the MVP is unreleased, slices 3 through 5 revise protocol v1 in lockstep across the extension and app; a protocol v2 is not required. Slice 3 added optional bounded tool detail and ordered historical tool cards in snapshots. Slice 4 added the explicitly allowlisted comment and abort commands plus correlated acknowledgements. Slice 5 adds the generic permission-dialog projection and response command while leaving the existing permission extension as the sole decision authority. Later slices must retain the versioned envelope and authentication ordering.
 
 ## Pairing payload
 
@@ -74,7 +74,7 @@ Every WebSocket message is one JSON object:
 
 ## Initial snapshot
 
-`session.snapshot` is an allowlisted active-branch projection. It includes session metadata, run state, and recent ordered user/assistant message and tool-card items. Historical cards are reconstructed from stored assistant tool-call blocks using the same allowlisted projector as live cards. Stored tool results contribute only correlation ID and success/failure state; their content and details are ignored. The snapshot never contains thinking, images, file contents, stdout/stderr, diffs, raw tool arguments/results, prompts, usage, or provider payloads.
+`session.snapshot` is an allowlisted active-branch projection. It includes session metadata, run state, recent ordered user/assistant message and tool-card items, and any generic dialogs that are still pending. Historical cards are reconstructed from stored assistant tool-call blocks using the same allowlisted projector as live cards. Stored tool results contribute only correlation ID and success/failure state; their content and details are ignored. The snapshot never contains thinking, images, file contents, stdout/stderr, diffs, raw tool arguments/results, prompts, usage, or provider payloads.
 
 ```json
 {
@@ -111,6 +111,7 @@ Every WebSocket message is one JSON object:
         }
       }
     ],
+    "dialogs": [],
     "truncated": false
   }
 }
@@ -136,7 +137,7 @@ Message lifecycle events project only visible user and assistant text. Thinking 
 }
 ```
 
-`runState` is `idle`, `running`, or `waiting-for-input`. Slice 2 emits `running` on `agent_start` and the state reported by `ctx.isIdle()` on `agent_settled`. `waiting-for-input` is reserved for the dialog integration in slice 5.
+`runState` is `idle`, `running`, or `waiting-for-input`. The host emits `running` on `agent_start` unless a dialog is pending, reports the state derived from `ctx.isIdle()` on `agent_settled`, and emits `waiting-for-input` while one or more Companion dialogs are pending. Resolving the final dialog restores the state derived from `ctx.isIdle()`.
 
 ### `message.started` (host to app)
 
@@ -266,9 +267,73 @@ Project paths use project-relative summaries. Paths outside the Pi working direc
 
 The 4 KiB bound prevents unlimited wire strings but does not make path/command detail non-sensitive. Absolute paths can reveal usernames and directory layouts, commands can contain inline credentials, and raw LAN `ws://` traffic remains plaintext. Dedicated credential fields remain prohibited, but the projector cannot reliably identify every credential embedded in shell syntax.
 
+## Permission dialogs
+
+Slice 5 mirrors dialogs from cooperating in-process producers through `pi.events`. The first producer is the existing permission system. Companion does not intercept tools, evaluate permission rules, modify approval caches, or write permission logs.
+
+Up to 32 dialog requests are kept in creation order. Additional requests remain terminal-only. The app displays only the first pending request and the host rejects a response to a later request. The terminal prompt remains open as a fallback; the first valid terminal or phone response wins exactly once. A phone disconnect does not resolve a dialog. A fresh authenticated snapshot includes only requests that are still pending.
+
+### `dialog.opened` (host to app)
+
+```json
+{
+  "v": 1,
+  "id": "host-generated-id",
+  "type": "dialog.opened",
+  "timestamp": 1234567890,
+  "payload": {
+    "dialogId": "producer-dialog-id",
+    "kind": "select",
+    "title": "Permission required\n\nThe agent wants to run `pnpm test`\n\nAllow this action?",
+    "options": [
+      { "label": "Yes", "value": "Yes" },
+      { "label": "No", "value": "No" },
+      { "label": "Explain", "value": "Explain" }
+    ]
+  }
+}
+```
+
+`kind` is `select`, `confirm`, `input`, or `editor`. Selection/confirmation dialogs contain one to 32 exact producer-supplied `{ label, value }` options; values are strings or booleans. Input/editor dialogs omit `options` and may contain `prefill` and `placeholder`. `message`, `prefill`, and `placeholder` are optional. Companion mirrors labels and values without inferring their semantics.
+
+Bounds are measured in UTF-8 bytes: `dialogId` 128 bytes, `title` 16 KiB, `message` 8 KiB, `prefill` and phone input 8 KiB, and each option label/value or placeholder 1 KiB. A malformed or oversized in-process request is not projected and its terminal fallback continues normally. Callback/responder objects never cross the WebSocket.
+
+The initial permission producer currently emits its exact `Yes` / `No` / `Explain` approval selection, external-directory `Yes` / `No` selection, and denial alternative text input.
+
+### `dialog.resolved` (host to app)
+
+```json
+{
+  "v": 1,
+  "id": "host-generated-id",
+  "type": "dialog.resolved",
+  "timestamp": 1234567890,
+  "payload": { "dialogId": "producer-dialog-id" }
+}
+```
+
+This closes a request resolved from either terminal or phone. Resolved requests are removed from pending snapshots and cannot be answered again.
+
+### `dialog.respond` (app to host)
+
+```json
+{
+  "v": 1,
+  "id": "client-command-id",
+  "type": "dialog.respond",
+  "timestamp": 1234567890,
+  "payload": {
+    "dialogId": "producer-dialog-id",
+    "value": "Yes"
+  }
+}
+```
+
+The value must exactly match a selection option, or be a string of at most 8 KiB for input/editor requests. An empty input string is valid and preserves the permission system's existing “leave empty to just block” behavior. Unknown, stale, duplicate, out-of-order, or mismatched responses are rejected without deciding the request.
+
 ## Interaction commands
 
-After authentication, the controller may send only the interaction commands below. They are applied through Pi's existing `pi.sendUserMessage()` and `ctx.abort()` APIs; Companion does not expose a generic Pi command, slash-command, or tool endpoint. Command acceptance never inserts transcript content directly. Projected Pi message and session-state lifecycle events remain the source of truth for the app transcript and run state.
+After authentication, the controller may send only the interaction commands below. Comments and aborts are applied through Pi's existing `pi.sendUserMessage()` and `ctx.abort()` APIs; dialog responses are relayed to the producer's in-process one-shot responder. Companion does not expose a generic Pi command, slash-command, tool, or permission endpoint. Command acceptance never inserts transcript content directly. Projected Pi message and session-state lifecycle events remain the source of truth for the app transcript and run state.
 
 Command IDs are non-empty strings of at most 128 characters. The controller creates a new ID for every command. The host remembers a bounded set of recently handled IDs for the active controller and rejects a duplicate without applying it again.
 
@@ -311,7 +376,7 @@ The payload must be an empty object. If Pi is busy, Companion calls `ctx.abort()
 
 ### `command.ack` (host to app)
 
-Every valid `comment.send` or `run.abort` command receives one acknowledgement whose envelope `id` exactly matches the command ID:
+Every valid `comment.send`, `run.abort`, or `dialog.respond` command receives one acknowledgement whose envelope `id` exactly matches the command ID:
 
 ```json
 {
@@ -327,7 +392,7 @@ Every valid `comment.send` or `run.abort` command receives one acknowledgement w
 }
 ```
 
-`commandType` is `comment.send` or `run.abort`; `status` is `accepted` or `rejected`. `message` is an optional, non-sensitive user-facing description limited to 512 characters. An acknowledgement reports whether the host accepted the command for application; it is not transcript or run-state data. Malformed envelopes/payloads and unknown message types receive `protocol.error` instead of `command.ack` and do not invoke Pi APIs.
+`commandType` is `comment.send`, `run.abort`, or `dialog.respond`; `status` is `accepted` or `rejected`. `message` is an optional, non-sensitive user-facing description limited to 512 characters. An acknowledgement reports whether the host accepted the command for application; it is not transcript or run-state data. Malformed envelopes/payloads and unknown message types receive `protocol.error` instead of `command.ack` and do not invoke Pi APIs.
 
 ## Errors
 

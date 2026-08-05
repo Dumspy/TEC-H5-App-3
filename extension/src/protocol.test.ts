@@ -46,6 +46,17 @@ test("accepts allowlisted interaction commands", () => {
   const abortResult = parseClientMessage(request({ type: "run.abort", payload: {} }));
   assert.equal(abortResult.ok, true);
   if (abortResult.ok) assert.equal(abortResult.message.type, "run.abort");
+
+  const dialogResult = parseClientMessage(
+    request({ type: "dialog.respond", payload: { dialogId: "dialog-1", value: "Yes" } }),
+  );
+  assert.equal(dialogResult.ok, true);
+  if (dialogResult.ok) assert.equal(dialogResult.message.type, "dialog.respond");
+
+  const emptyInputResult = parseClientMessage(
+    request({ type: "dialog.respond", payload: { dialogId: "dialog-2", value: "" } }),
+  );
+  assert.equal(emptyInputResult.ok, true);
 });
 
 test("rejects malformed interaction payloads", () => {
@@ -62,6 +73,16 @@ test("rejects malformed interaction payloads", () => {
 
   const abortResult = parseClientMessage(request({ type: "run.abort", payload: { force: true } }));
   assert.equal(abortResult.ok, false);
+
+  for (const payload of [
+    { dialogId: "", value: "Yes" },
+    { dialogId: "dialog-1", value: null },
+    { dialogId: "dialog-1", value: "x".repeat(9 * 1024) },
+    { dialogId: "dialog-1", value: "Yes", rawResult: {} },
+  ]) {
+    const dialogResult = parseClientMessage(request({ type: "dialog.respond", payload }));
+    assert.equal(dialogResult.ok, false);
+  }
 
   const extraEnvelopeField = parseClientMessage(request({ rawArguments: {} }));
   assert.equal(extraEnvelopeField.ok, false);

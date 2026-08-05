@@ -11,6 +11,7 @@ const snapshot = {
   session: { id: "session-1", host: "test-host" },
   runState: "idle" as const,
   items: [],
+  dialogs: [],
   truncated: false,
 };
 

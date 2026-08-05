@@ -16,6 +16,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AssistantMarkdown } from '@/src/components/assistant-markdown';
+import { PermissionDialog } from '@/src/components/permission-dialog';
 import { ToolCard } from '@/src/components/tool-card';
 import type { RunState } from '@/src/protocol/protocol';
 import { useConnection, type ConnectionStatus } from '@/src/state/connection-context';
@@ -104,9 +105,15 @@ export default function SessionScreen() {
     (item) =>
       item.kind === 'tool' || item.message.text.length > 0 || item.message.status === 'streaming',
   );
+  const activeDialog = session?.dialogs[0];
 
-  const canSend = connection.status === 'connected' && Boolean(session) && draft.trim().length > 0;
+  const canSend =
+    connection.status === 'connected' &&
+    Boolean(session) &&
+    !activeDialog &&
+    draft.trim().length > 0;
   const isRunning = session?.runState === 'running';
+  const canAbort = session?.runState !== 'idle';
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
@@ -228,6 +235,16 @@ export default function SessionScreen() {
       <View style={styles.footer}>
         {connection.status === 'connected' && session ? (
           <>
+            {activeDialog ? (
+              <PermissionDialog
+                key={activeDialog.dialogId}
+                dialog={activeDialog}
+                pendingCount={session.dialogs.length}
+                onRespond={async (value) => {
+                  await connection.respondToDialog(activeDialog.dialogId, value);
+                }}
+              />
+            ) : null}
             {interactionMessage ? (
               <Text
                 accessibilityLiveRegion="polite"
@@ -239,11 +256,17 @@ export default function SessionScreen() {
               style={styles.composer}
               value={draft}
               onChangeText={setDraft}
-              placeholder={isRunning ? 'Steer the current run…' : 'Add a comment…'}
+              placeholder={
+                activeDialog
+                  ? 'Resolve Pi’s dialog to continue…'
+                  : isRunning
+                    ? 'Steer the current run…'
+                    : 'Add a comment…'
+              }
               placeholderTextColor="#7c8799"
               multiline
               maxLength={8192}
-              editable={!sendingMode}
+              editable={!sendingMode && !activeDialog}
               textAlignVertical="top"
               accessibilityLabel="Comment to Pi"
             />
@@ -279,7 +302,7 @@ export default function SessionScreen() {
                 )}
               </Pressable>
             </View>
-            {isRunning ? (
+            {canAbort ? (
               <Pressable
                 style={({ pressed }) => [
                   styles.stopButton,

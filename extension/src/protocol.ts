@@ -3,6 +3,13 @@ import { randomUUID } from "node:crypto";
 export const PROTOCOL_VERSION = 1 as const;
 export const MAX_CLIENT_MESSAGE_BYTES = 16 * 1024;
 export const MAX_COMMENT_TEXT_BYTES = 8 * 1024;
+export const MAX_DIALOG_ID_BYTES = 128;
+export const MAX_DIALOG_TITLE_BYTES = 16 * 1024;
+export const MAX_DIALOG_MESSAGE_BYTES = 8 * 1024;
+export const MAX_DIALOG_INPUT_BYTES = 8 * 1024;
+export const MAX_DIALOG_OPTION_BYTES = 1024;
+export const MAX_DIALOG_OPTIONS = 32;
+export const MAX_PENDING_DIALOGS = 32;
 export const AUTHENTICATION_TIMEOUT_MS = 10_000;
 
 export const CLOSE_CODES = {
@@ -27,7 +34,34 @@ export type CommentSendCommand = WireEnvelope<
   { text: string; mode: CommentDeliveryMode }
 >;
 export type RunAbortCommand = WireEnvelope<"run.abort", Record<string, never>>;
-export type InteractionCommand = CommentSendCommand | RunAbortCommand;
+export type DialogValue = string | boolean;
+export type DialogKind = "select" | "confirm" | "input" | "editor";
+
+export interface DialogOption {
+  label: string;
+  value: DialogValue;
+}
+
+export interface DialogOpenedPayload {
+  dialogId: string;
+  kind: DialogKind;
+  title: string;
+  message?: string;
+  options?: DialogOption[];
+  prefill?: string;
+  placeholder?: string;
+}
+
+export interface DialogResolvedPayload {
+  dialogId: string;
+}
+
+export type DialogRespondCommand = WireEnvelope<
+  "dialog.respond",
+  { dialogId: string; value: DialogValue }
+>;
+export type PiInteractionCommand = CommentSendCommand | RunAbortCommand;
+export type InteractionCommand = PiInteractionCommand | DialogRespondCommand;
 export type ClientMessage = PairRequest | InteractionCommand;
 
 export type CommandAckPayload = {
@@ -119,6 +153,17 @@ export function parseClientMessage(text: string): ProtocolParseResult {
     return { ok: true, message: value as unknown as RunAbortCommand };
   }
 
+  if (value.type === "dialog.respond") {
+    if (
+      !hasExactKeys(value.payload, ["dialogId", "value"]) ||
+      !isLimitedUtf8String(value.payload.dialogId, MAX_DIALOG_ID_BYTES, false) ||
+      !isDialogResponseValue(value.payload.value)
+    ) {
+      return invalid("dialog.respond payload is invalid.");
+    }
+    return { ok: true, message: value as unknown as DialogRespondCommand };
+  }
+
   return {
     ok: false,
     error: {
@@ -137,6 +182,13 @@ function isCommentText(value: unknown): value is string {
     typeof value === "string" &&
     value.trim().length > 0 &&
     Buffer.byteLength(value, "utf8") <= MAX_COMMENT_TEXT_BYTES
+  );
+}
+
+function isDialogResponseValue(value: unknown): value is DialogValue {
+  return (
+    typeof value === "boolean" ||
+    isLimitedUtf8String(value, MAX_DIALOG_INPUT_BYTES, true)
   );
 }
 
@@ -160,4 +212,16 @@ function hasExactKeys(value: unknown, expected: string[]): value is Record<strin
 
 function isNonEmptyLimitedString(value: unknown, maxLength: number): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= maxLength;
+}
+
+function isLimitedUtf8String(
+  value: unknown,
+  maxBytes: number,
+  allowEmpty: boolean,
+): value is string {
+  return (
+    typeof value === "string" &&
+    (allowEmpty || value.length > 0) &&
+    Buffer.byteLength(value, "utf8") <= maxBytes
+  );
 }

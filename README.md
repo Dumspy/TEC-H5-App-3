@@ -11,7 +11,7 @@ Target versions:
 
 ## Current status
 
-Delivery slices 1 through 3—the pairing spike, read-only live controller, and compact tool projection—are implemented.
+Delivery slices 1 through 5—the pairing spike, read-only live controller, compact tool projection, interaction commands, and permission dialogs—are implemented.
 
 ### Pi extension
 
@@ -29,6 +29,8 @@ The extension in `extension/` provides:
 - allowlisted summaries and optional bounded detail for `read`, `write`, `edit`, `bash`, `grep`, `find`, and `ls`, with name/status-only cards for unknown tools;
 - project-relative or basename summaries, normalized absolute path detail including paths outside the project, bounded full-command detail, and no raw arguments or results;
 - live `idle` / `running` state projection using Pi agent lifecycle events;
+- a typed `pi.events` bridge for the existing permission system's select/input prompts, with FIFO ordering, terminal/phone first-response-wins behavior, pending-dialog snapshots, and `waiting-for-input` state;
+- allowlisted comment, steering/follow-up, abort, and dialog-response commands with correlated acknowledgements;
 - a 64 KiB visible-text cap for each projected live message;
 - socket, timer, and pending authentication cleanup on stop or Pi session shutdown.
 
@@ -52,12 +54,14 @@ The app in `app/` provides:
 - native Markdown presentation for assistant headings, emphasis, lists, quotes, code, tables, and safe web links;
 - remote Markdown images disabled to preserve the MVP's no-image projection;
 - live connection and Pi run-state indicators;
+- one-at-a-time permission selection/input UI that preserves producer labels and values, disables the composer while active, and keeps abort available;
+- comments, steering/follow-up delivery, and active-run abort controls with acknowledgement feedback;
 - follow-newest scrolling that pauses when the user scrolls upward;
 - camera usage and iOS local-network descriptions without a broad ATS exception.
 
 ### Protocol
 
-The canonical wire contract through delivery slice 3 is documented in [`docs/protocol-v1.md`](docs/protocol-v1.md). The higher-level accepted design and architecture decisions are in [`docs/design.md`](docs/design.md) and [`docs/adr/`](docs/adr/).
+The canonical wire contract through delivery slice 5 is documented in [`docs/protocol-v1.md`](docs/protocol-v1.md). The higher-level accepted design and architecture decisions are in [`docs/design.md`](docs/design.md) and [`docs/adr/`](docs/adr/).
 
 ## Run Pi Companion
 
@@ -114,7 +118,7 @@ npx expo-doctor
 ```
 
 - App typecheck and lint
-- 14 app pairing, protocol, Markdown-policy, snapshot/streaming-reducer, and tool-card expansion-state tests
+- 16 app pairing, protocol, Markdown-policy, snapshot/streaming/dialog reducer, and tool-card expansion-state tests
 - Expo Doctor: 18/18 checks
 - iOS Expo bundle export
 
@@ -125,7 +129,7 @@ pnpm test
 ```
 
 - Extension typecheck
-- 15 extension protocol, pairing, live projection, tool-redaction, and authenticated-server tests
+- 28 extension protocol, pairing, live projection, tool-redaction, permission-dialog bridge, interaction, and authenticated-server tests
 
 ## Remaining device spike
 

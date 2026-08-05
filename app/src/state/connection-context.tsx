@@ -4,10 +4,12 @@ import type { PairingDetails } from '@/src/features/pairing/pairing-payload';
 import {
   createAbortCommand,
   createCommentCommand,
+  createDialogResponse,
   createPairRequest,
   parseServerMessage,
   type CommandAckPayload,
   type CommentDeliveryMode,
+  type DialogValue,
   type InteractionCommandType,
   type MessageDeltaPayload,
   type WireEnvelope,
@@ -37,6 +39,7 @@ interface ConnectionContextValue extends ConnectionState {
   disconnect: () => void;
   sendComment: (text: string, mode: CommentDeliveryMode) => Promise<CommandAckPayload>;
   abortRun: () => Promise<CommandAckPayload>;
+  respondToDialog: (dialogId: string, value: DialogValue) => Promise<CommandAckPayload>;
 }
 
 interface PendingCommand {
@@ -141,6 +144,17 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
     [sendInteractionCommand],
   );
 
+  const respondToDialog = useCallback(
+    (dialogId: string, value: DialogValue) => {
+      try {
+        return sendInteractionCommand(createDialogResponse(dialogId, value));
+      } catch (error) {
+        return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    },
+    [sendInteractionCommand],
+  );
+
   const queueDelta = useCallback(
     (delta: MessageDeltaPayload) => {
       const pending = pendingDeltasRef.current.get(delta.messageId);
@@ -238,6 +252,17 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
               type: 'session',
               action: { type: 'tool.completed', payload: message.payload },
             });
+          } else if (message.type === 'dialog.opened') {
+            flushPendingDeltas();
+            dispatch({
+              type: 'session',
+              action: { type: 'dialog.opened', payload: message.payload },
+            });
+          } else if (message.type === 'dialog.resolved') {
+            dispatch({
+              type: 'session',
+              action: { type: 'dialog.resolved', dialogId: message.payload.dialogId },
+            });
           }
         } catch (error) {
           reportedError = error instanceof Error ? error.message : String(error);
@@ -284,7 +309,8 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
   );
 
   return (
-    <ConnectionContext.Provider value={{ ...state, connect, disconnect, sendComment, abortRun }}>
+    <ConnectionContext.Provider
+      value={{ ...state, connect, disconnect, sendComment, abortRun, respondToDialog }}>
       {children}
     </ConnectionContext.Provider>
   );

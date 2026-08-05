@@ -1,5 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
+import type { DialogOpenedPayload } from "./protocol.js";
 import {
   MAX_LIVE_MESSAGE_TEXT_BYTES,
   extractVisibleText,
@@ -31,14 +32,15 @@ export interface SessionSnapshotPayload {
     name?: string;
     host: string;
   };
-  runState: "idle" | "running";
+  runState: "idle" | "running" | "waiting-for-input";
   items: ProjectedSnapshotItem[];
+  dialogs: DialogOpenedPayload[];
   truncated: boolean;
 }
 
 export function createSessionSnapshot(
   ctx: ExtensionContext,
-  options: { sessionName?: string; host: string },
+  options: { sessionName?: string; host: string; dialogs?: DialogOpenedPayload[] },
 ): SessionSnapshotPayload {
   const branch = ctx.sessionManager.getBranch();
   const toolStatuses = new Map<string, ToolStatus>();
@@ -129,8 +131,9 @@ export function createSessionSnapshot(
       ...(options.sessionName ? { name: normalizeDisplayText(options.sessionName, 120) } : {}),
       host: normalizeDisplayText(options.host, 120),
     },
-    runState: ctx.isIdle() ? "idle" : "running",
+    runState: options.dialogs?.length ? "waiting-for-input" : ctx.isIdle() ? "idle" : "running",
     items,
+    dialogs: options.dialogs ?? [],
     truncated,
   };
 }
