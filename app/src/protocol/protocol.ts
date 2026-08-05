@@ -33,6 +33,8 @@ export interface PairAcceptedPayload {
   protocolVersion: typeof PROTOCOL_VERSION;
 }
 
+export type PongPayload = Record<string, never>;
+
 export interface SnapshotMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -128,6 +130,7 @@ export interface ProtocolErrorPayload {
 
 export type ServerMessage =
   | WireEnvelope<'pair.accepted', PairAcceptedPayload>
+  | WireEnvelope<'pong', PongPayload>
   | WireEnvelope<'session.snapshot', SessionSnapshotPayload>
   | WireEnvelope<'session.state', SessionStatePayload>
   | WireEnvelope<'message.started', MessageStartedPayload>
@@ -142,6 +145,10 @@ export type ServerMessage =
 
 export function createPairRequest(token: string): WireEnvelope<'pair.request', { token: string }> {
   return createClientEnvelope('pair.request', { token });
+}
+
+export function createPing(): WireEnvelope<'ping', Record<string, never>> {
+  return createClientEnvelope('ping', {});
 }
 
 export function createCommentCommand(
@@ -199,6 +206,13 @@ export function parseServerMessage(raw: string): ServerMessage {
       value.payload.protocolVersion !== PROTOCOL_VERSION
     ) {
       throw new Error('The host sent an invalid pairing acknowledgement.');
+    }
+    return value as unknown as ServerMessage;
+  }
+
+  if (value.type === 'pong') {
+    if (!hasExactFields(value.payload, [])) {
+      throw new Error('The host sent an invalid heartbeat response.');
     }
     return value as unknown as ServerMessage;
   }

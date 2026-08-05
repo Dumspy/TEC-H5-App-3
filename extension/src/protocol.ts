@@ -11,12 +11,20 @@ export const MAX_DIALOG_OPTION_BYTES = 1024;
 export const MAX_DIALOG_OPTIONS = 32;
 export const MAX_PENDING_DIALOGS = 32;
 export const AUTHENTICATION_TIMEOUT_MS = 10_000;
+export const HEARTBEAT_TIMEOUT_MS = 45_000;
+export const CLIENT_RATE_WINDOW_MS = 10_000;
+export const MAX_CLIENT_MESSAGES_PER_WINDOW = 60;
+export const MAX_PENDING_CONNECTIONS = 8;
+export const MAX_OUTBOUND_BUFFER_BYTES = 4 * 1024 * 1024;
 
 export const CLOSE_CODES = {
   authenticationFailed: 4401,
   controllerAlreadyConnected: 4403,
   unsupportedVersion: 4406,
   authenticationTimeout: 4408,
+  heartbeatTimeout: 4410,
+  slowController: 4420,
+  rateLimited: 4429,
 } as const;
 
 export interface WireEnvelope<TType extends string = string, TPayload = unknown> {
@@ -28,6 +36,7 @@ export interface WireEnvelope<TType extends string = string, TPayload = unknown>
 }
 
 export type PairRequest = WireEnvelope<"pair.request", { token: string }>;
+export type PingRequest = WireEnvelope<"ping", Record<string, never>>;
 export type CommentDeliveryMode = "auto" | "steer" | "followUp";
 export type CommentSendCommand = WireEnvelope<
   "comment.send",
@@ -62,7 +71,7 @@ export type DialogRespondCommand = WireEnvelope<
 >;
 export type PiInteractionCommand = CommentSendCommand | RunAbortCommand;
 export type InteractionCommand = PiInteractionCommand | DialogRespondCommand;
-export type ClientMessage = PairRequest | InteractionCommand;
+export type ClientMessage = PairRequest | PingRequest | InteractionCommand;
 
 export type CommandAckPayload = {
   commandType: InteractionCommand["type"];
@@ -135,6 +144,11 @@ export function parseClientMessage(text: string): ProtocolParseResult {
       return invalid("pair.request payload is invalid.");
     }
     return { ok: true, message: value as unknown as PairRequest };
+  }
+
+  if (value.type === "ping") {
+    if (!hasExactKeys(value.payload, [])) return invalid("ping payload is invalid.");
+    return { ok: true, message: value as unknown as PingRequest };
   }
 
   if (value.type === "comment.send") {

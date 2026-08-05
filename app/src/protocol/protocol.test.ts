@@ -5,6 +5,7 @@ import {
   createAbortCommand,
   createCommentCommand,
   createDialogResponse,
+  createPing,
   MAX_COMMENT_TEXT_BYTES,
   MAX_TOOL_DETAIL_LENGTH,
   parseServerMessage,
@@ -89,6 +90,20 @@ test('parses session, message, and compact tool events', () => {
       'dialog.opened',
       'dialog.resolved',
     ],
+  );
+});
+
+test('creates a heartbeat and parses its correlated response shape', () => {
+  const heartbeat = createPing();
+  const response = parseServerMessage(envelope('pong', {}));
+
+  assert.equal(heartbeat.type, 'ping');
+  assert.deepEqual(heartbeat.payload, {});
+  assert.equal(response.type, 'pong');
+  assert.deepEqual(response.payload, {});
+  assert.throws(
+    () => parseServerMessage(envelope('pong', { session: 'private' })),
+    /invalid heartbeat response/,
   );
 });
 

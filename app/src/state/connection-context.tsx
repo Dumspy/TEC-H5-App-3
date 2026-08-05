@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useReducer, useRef } from 'react';
+import { AppState, type AppStateStatus } from 'react-native';
 
 import type { PairingDetails } from '@/src/features/pairing/pairing-payload';
 import {
@@ -6,6 +7,7 @@ import {
   createCommentCommand,
   createDialogResponse,
   createPairRequest,
+  createPing,
   parseServerMessage,
   type CommandAckPayload,
   type CommentDeliveryMode,
@@ -14,6 +16,12 @@ import {
   type MessageDeltaPayload,
   type WireEnvelope,
 } from '@/src/protocol/protocol';
+import {
+  APP_BACKGROUNDED_CLOSE_REASON,
+  canReconnectInAppState,
+  isRetryableDisconnect,
+  reconnectDelayMs,
+} from '@/src/state/reconnect-policy';
 import {
   sessionReducer,
   type SessionAction,
@@ -25,6 +33,7 @@ export type ConnectionStatus =
   | 'connecting'
   | 'authenticating'
   | 'connected'
+  | 'reconnecting'
   | 'disconnected';
 
 export interface ConnectionState {
@@ -51,14 +60,17 @@ interface PendingCommand {
 
 type Action =
   | { type: 'connect'; pairing: PairingDetails }
-  | { type: 'socket.opened' }
+  | { type: 'socket.opened'; reconnecting: boolean }
   | { type: 'pair.accepted' }
+  | { type: 'reconnecting'; error: string }
   | { type: 'session'; action: SessionAction }
   | { type: 'disconnected'; error: string }
   | { type: 'reset' };
 
 const STREAM_BUFFER_MS = 50;
 const COMMAND_ACK_TIMEOUT_MS = 10_000;
+const HEARTBEAT_INTERVAL_MS = 15_000;
+const HEARTBEAT_RESPONSE_TIMEOUT_MS = 10_000;
 const initialState: ConnectionState = { status: 'unpaired' };
 const ConnectionContext = createContext<ConnectionContextValue | undefined>(undefined);
 
@@ -69,6 +81,34 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
   const pendingDeltasRef = useRef(new Map<string, MessageDeltaPayload>());
   const deltaTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pendingCommandsRef = useRef(new Map<string, PendingCommand>());
+  const heartbeatIntervalRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
+  const heartbeatTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pendingHeartbeatIdRef = useRef<string | undefined>(undefined);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const reconnectAttemptRef = useRef(0);
+  const reconnectEnabledRef = useRef(false);
+  const backgroundCloseGenerationRef = useRef<number | undefined>(undefined);
+  const pairingRef = useRef<PairingDetails | undefined>(undefined);
+  const appStateRef = useRef<AppStateStatus>(AppState.currentState ?? 'active');
+  const openConnectionRef = useRef<
+    ((pairing: PairingDetails, reconnecting: boolean) => void) | undefined
+  >(undefined);
+  const scheduleReconnectRef = useRef<
+    ((pairing: PairingDetails, error: string, immediate?: boolean) => void) | undefined
+  >(undefined);
+
+  const clearHeartbeat = useCallback(() => {
+    if (heartbeatIntervalRef.current) clearInterval(heartbeatIntervalRef.current);
+    if (heartbeatTimeoutRef.current) clearTimeout(heartbeatTimeoutRef.current);
+    heartbeatIntervalRef.current = undefined;
+    heartbeatTimeoutRef.current = undefined;
+    pendingHeartbeatIdRef.current = undefined;
+  }, []);
+
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+    reconnectTimerRef.current = undefined;
+  }, []);
 
   const flushPendingDeltas = useCallback(() => {
     if (deltaTimerRef.current) clearTimeout(deltaTimerRef.current);
@@ -170,23 +210,63 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
     [flushPendingDeltas],
   );
 
-  const connect = useCallback(
-    (pairing: PairingDetails) => {
+  const openConnection = useCallback(
+    (pairing: PairingDetails, reconnecting: boolean) => {
       generationRef.current += 1;
       const generation = generationRef.current;
+      clearReconnectTimer();
       clearPendingDeltas();
-      clearPendingCommands('Starting a new pairing connection.');
+      clearPendingCommands(
+        reconnecting ? 'The connection was interrupted.' : 'Starting a new pairing connection.',
+      );
+      clearHeartbeat();
       socketRef.current?.close(1000, 'Starting a new pairing connection.');
-      dispatch({ type: 'connect', pairing });
+      dispatch(
+        reconnecting
+          ? { type: 'reconnecting', error: 'Reconnecting to Pi…' }
+          : { type: 'connect', pairing },
+      );
 
       const socket = new WebSocket(pairing.endpoint);
       socketRef.current = socket;
       let authenticated = false;
       let reportedError: string | undefined;
+      let protocolRejected = false;
+
+      const sendHeartbeat = () => {
+        if (
+          generationRef.current !== generation ||
+          !authenticated ||
+          socket.readyState !== WebSocket.OPEN
+        ) {
+          return;
+        }
+
+        const heartbeat = createPing();
+        pendingHeartbeatIdRef.current = heartbeat.id;
+        socket.send(JSON.stringify(heartbeat));
+        if (heartbeatTimeoutRef.current) clearTimeout(heartbeatTimeoutRef.current);
+        heartbeatTimeoutRef.current = setTimeout(() => {
+          if (
+            generationRef.current !== generation ||
+            pendingHeartbeatIdRef.current !== heartbeat.id
+          ) {
+            return;
+          }
+          reportedError = 'The Pi Companion connection stopped responding.';
+          socket.close(4410, 'Heartbeat timed out.');
+        }, HEARTBEAT_RESPONSE_TIMEOUT_MS);
+      };
+
+      const startHeartbeat = () => {
+        clearHeartbeat();
+        sendHeartbeat();
+        heartbeatIntervalRef.current = setInterval(sendHeartbeat, HEARTBEAT_INTERVAL_MS);
+      };
 
       socket.onopen = () => {
         if (generationRef.current !== generation) return;
-        dispatch({ type: 'socket.opened' });
+        dispatch({ type: 'socket.opened', reconnecting });
         socket.send(JSON.stringify(createPairRequest(pairing.token)));
       };
 
@@ -200,14 +280,20 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
               throw new Error('The host acknowledged a different Pi session.');
             }
             authenticated = true;
-            dispatch({ type: 'pair.accepted' });
+            reconnectAttemptRef.current = 0;
+            startHeartbeat();
             return;
           }
 
           if (message.type === 'protocol.error') throw new Error(message.payload.message);
           if (!authenticated) throw new Error('The host sent session data before authentication.');
 
-          if (message.type === 'command.ack') {
+          if (message.type === 'pong') {
+            if (message.id !== pendingHeartbeatIdRef.current) return;
+            if (heartbeatTimeoutRef.current) clearTimeout(heartbeatTimeoutRef.current);
+            heartbeatTimeoutRef.current = undefined;
+            pendingHeartbeatIdRef.current = undefined;
+          } else if (message.type === 'command.ack') {
             const pending = pendingCommandsRef.current.get(message.id);
             if (!pending) return;
             clearTimeout(pending.timer);
@@ -225,6 +311,7 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
             }
             clearPendingDeltas();
             dispatch({ type: 'session', action: { type: 'snapshot', snapshot: message.payload } });
+            dispatch({ type: 'pair.accepted' });
           } else if (message.type === 'session.state') {
             dispatch({
               type: 'session',
@@ -266,9 +353,10 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
           }
         } catch (error) {
           reportedError = error instanceof Error ? error.message : String(error);
+          protocolRejected = true;
+          clearHeartbeat();
           clearPendingDeltas();
           clearPendingCommands(reportedError);
-          dispatch({ type: 'disconnected', error: reportedError });
           socket.close(1002, 'Invalid protocol message.');
         }
       };
@@ -280,32 +368,148 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
       socket.onclose = (event) => {
         if (generationRef.current !== generation) return;
         socketRef.current = undefined;
+        clearHeartbeat();
         flushPendingDeltas();
         const reason = reportedError ?? closeReason(event.code, event.reason);
         clearPendingCommands(reason);
-        dispatch({ type: 'disconnected', error: reason });
+        const wasBackgroundClose = backgroundCloseGenerationRef.current === generation;
+        if (wasBackgroundClose) backgroundCloseGenerationRef.current = undefined;
+        if (
+          reconnectEnabledRef.current &&
+          (wasBackgroundClose ||
+            isRetryableDisconnect(event.code, event.reason, protocolRejected))
+        ) {
+          scheduleReconnectRef.current?.(pairing, reason);
+        } else {
+          reconnectEnabledRef.current = false;
+          dispatch({ type: 'disconnected', error: reason });
+        }
       };
     },
-    [clearPendingCommands, clearPendingDeltas, flushPendingDeltas, queueDelta],
+    [
+      clearHeartbeat,
+      clearPendingCommands,
+      clearPendingDeltas,
+      clearReconnectTimer,
+      flushPendingDeltas,
+      queueDelta,
+    ],
+  );
+  openConnectionRef.current = openConnection;
+
+  const scheduleReconnect = useCallback(
+    (pairing: PairingDetails, error: string, immediate = false) => {
+      clearReconnectTimer();
+      if (!reconnectEnabledRef.current) return;
+      if (!canReconnectInAppState(appStateRef.current)) {
+        dispatch({ type: 'disconnected', error });
+        return;
+      }
+
+      const attempt = reconnectAttemptRef.current;
+      const delay = immediate ? 0 : reconnectDelayMs(attempt);
+      if (delay === undefined) {
+        reconnectEnabledRef.current = false;
+        dispatch({
+          type: 'disconnected',
+          error: `${error} Automatic reconnect attempts have stopped; pair again to retry.`,
+        });
+        return;
+      }
+
+      reconnectAttemptRef.current = immediate ? attempt : attempt + 1;
+      dispatch({ type: 'reconnecting', error });
+      reconnectTimerRef.current = setTimeout(() => {
+        reconnectTimerRef.current = undefined;
+        if (
+          reconnectEnabledRef.current &&
+          canReconnectInAppState(appStateRef.current)
+        ) {
+          openConnectionRef.current?.(pairing, true);
+        }
+      }, delay);
+    },
+    [clearReconnectTimer],
+  );
+  scheduleReconnectRef.current = scheduleReconnect;
+
+  const connect = useCallback(
+    (pairing: PairingDetails) => {
+      reconnectEnabledRef.current = true;
+      reconnectAttemptRef.current = 0;
+      backgroundCloseGenerationRef.current = undefined;
+      pairingRef.current = pairing;
+      openConnection(pairing, false);
+    },
+    [openConnection],
   );
 
   const disconnect = useCallback(() => {
+    reconnectEnabledRef.current = false;
+    reconnectAttemptRef.current = 0;
+    backgroundCloseGenerationRef.current = undefined;
+    pairingRef.current = undefined;
     generationRef.current += 1;
+    clearReconnectTimer();
     clearPendingDeltas();
     clearPendingCommands('Unpaired from Pi Companion.');
+    clearHeartbeat();
     socketRef.current?.close(1000, 'Unpaired from the app.');
     socketRef.current = undefined;
     dispatch({ type: 'reset' });
-  }, [clearPendingCommands, clearPendingDeltas]);
+  }, [clearHeartbeat, clearPendingCommands, clearPendingDeltas, clearReconnectTimer]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      appStateRef.current = nextState;
+
+      if (nextState === 'background') {
+        clearReconnectTimer();
+        clearHeartbeat();
+        const socket = socketRef.current;
+        if (
+          socket &&
+          (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)
+        ) {
+          backgroundCloseGenerationRef.current = generationRef.current;
+          socket.close(1000, APP_BACKGROUNDED_CLOSE_REASON);
+        }
+        return;
+      }
+
+      if (nextState === 'active') {
+        const pairing = pairingRef.current;
+        const socket = socketRef.current;
+        if (
+          reconnectEnabledRef.current &&
+          pairing &&
+          (!socket || socket.readyState === WebSocket.CLOSED)
+        ) {
+          scheduleReconnectRef.current?.(
+            pairing,
+            'Reconnecting after Pi Companion returned to the foreground.',
+            true,
+          );
+        }
+      }
+    });
+
+    return () => subscription.remove();
+  }, [clearHeartbeat, clearReconnectTimer]);
 
   useEffect(
     () => () => {
+      reconnectEnabledRef.current = false;
+      backgroundCloseGenerationRef.current = undefined;
+      pairingRef.current = undefined;
       generationRef.current += 1;
+      clearReconnectTimer();
       clearPendingDeltas();
       clearPendingCommands('Pi Companion closed.');
+      clearHeartbeat();
       socketRef.current?.close(1000, 'App closed.');
     },
-    [clearPendingCommands, clearPendingDeltas],
+    [clearHeartbeat, clearPendingCommands, clearPendingDeltas, clearReconnectTimer],
   );
 
   return (
@@ -327,9 +531,13 @@ function connectionReducer(state: ConnectionState, action: Action): ConnectionSt
     case 'connect':
       return { status: 'connecting', pairing: action.pairing };
     case 'socket.opened':
-      return { ...state, status: 'authenticating', error: undefined };
+      return action.reconnecting
+        ? { ...state, status: 'reconnecting', error: 'Authenticating the reconnected session…' }
+        : { ...state, status: 'authenticating', error: undefined };
     case 'pair.accepted':
       return { ...state, status: 'connected', error: undefined };
+    case 'reconnecting':
+      return { ...state, status: 'reconnecting', error: action.error };
     case 'session':
       return { ...state, session: sessionReducer(state.session, action.action) };
     case 'disconnected':
@@ -345,6 +553,9 @@ function closeReason(code: number, reason: string): string {
   if (code === 4403) return 'Another controller is already connected to this Pi session.';
   if (code === 4406) return 'The host uses an unsupported protocol version.';
   if (code === 4408) return 'Pairing timed out before authentication completed.';
+  if (code === 4410) return 'The Pi Companion connection stopped responding.';
+  if (code === 4420) return 'The phone could not consume session updates quickly enough.';
+  if (code === 4429) return 'The Pi Companion connection limit was exceeded.';
   if (code === 1001) return 'The Pi Companion host stopped sharing.';
-  return 'Disconnected from Pi. Check the network and pair again.';
+  return 'The connection to Pi was interrupted.';
 }

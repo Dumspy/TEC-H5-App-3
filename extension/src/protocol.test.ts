@@ -53,6 +53,10 @@ test("accepts allowlisted interaction commands", () => {
   assert.equal(dialogResult.ok, true);
   if (dialogResult.ok) assert.equal(dialogResult.message.type, "dialog.respond");
 
+  const pingResult = parseClientMessage(request({ type: "ping", payload: {} }));
+  assert.equal(pingResult.ok, true);
+  if (pingResult.ok) assert.equal(pingResult.message.type, "ping");
+
   const emptyInputResult = parseClientMessage(
     request({ type: "dialog.respond", payload: { dialogId: "dialog-2", value: "" } }),
   );
@@ -84,12 +88,15 @@ test("rejects malformed interaction payloads", () => {
     assert.equal(dialogResult.ok, false);
   }
 
+  const malformedPing = parseClientMessage(request({ type: "ping", payload: { value: 1 } }));
+  assert.equal(malformedPing.ok, false);
+
   const extraEnvelopeField = parseClientMessage(request({ rawArguments: {} }));
   assert.equal(extraEnvelopeField.ok, false);
 });
 
 test("rejects unknown message types", () => {
-  const result = parseClientMessage(request({ type: "ping" }));
+  const result = parseClientMessage(request({ type: "shell.exec" }));
   assert.equal(result.ok, false);
   if (!result.ok) assert.equal(result.error.code, "unknown_type");
 });

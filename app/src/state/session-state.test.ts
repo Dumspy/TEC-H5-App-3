@@ -181,6 +181,44 @@ test('queues dialogs in creation order and removes only the resolved dialog', ()
   assert.deepEqual(state?.dialogs.map((dialog) => dialog.dialogId), ['dialog-2']);
 });
 
+test('a reconnect snapshot replaces stale items and resolved dialogs', () => {
+  let state = sessionReducer(undefined, {
+    type: 'snapshot',
+    snapshot: {
+      ...snapshot,
+      dialogs: [{ dialogId: 'stale-dialog', kind: 'input' as const, title: 'Stale request' }],
+    },
+  });
+  state = sessionReducer(state, {
+    type: 'message.deltas',
+    deltas: [{ messageId: 'missed-stream', delta: 'Possibly stale', timestamp: 20 }],
+  });
+
+  state = sessionReducer(state, {
+    type: 'snapshot',
+    snapshot: {
+      ...snapshot,
+      items: [
+        {
+          kind: 'message',
+          message: {
+            id: 'authoritative-message',
+            role: 'assistant',
+            text: 'Fresh snapshot',
+            timestamp: 30,
+          },
+        },
+      ],
+      dialogs: [],
+    },
+  });
+
+  assert.deepEqual(state?.items.map((item) => item.kind === 'message' && item.message.id), [
+    'authoritative-message',
+  ]);
+  assert.deepEqual(state?.dialogs, []);
+});
+
 test('does not invent a tool card when its start event was missed', () => {
   let state = sessionReducer(undefined, { type: 'snapshot', snapshot });
   state = sessionReducer(state, {

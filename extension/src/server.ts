@@ -5,8 +5,13 @@ import WebSocket, { WebSocketServer } from "ws";
 import { tokensMatch } from "./pairing.js";
 import {
   AUTHENTICATION_TIMEOUT_MS,
+  CLIENT_RATE_WINDOW_MS,
   CLOSE_CODES,
+  HEARTBEAT_TIMEOUT_MS,
+  MAX_CLIENT_MESSAGES_PER_WINDOW,
   MAX_CLIENT_MESSAGE_BYTES,
+  MAX_OUTBOUND_BUFFER_BYTES,
+  MAX_PENDING_CONNECTIONS,
   PROTOCOL_VERSION,
   createEnvelope,
   parseClientMessage,
@@ -23,6 +28,11 @@ interface CompanionServerOptions {
   onCommand: (command: InteractionCommand) => CommandAckPayload;
   onControllerConnected: () => void;
   onControllerDisconnected: () => void;
+  heartbeatTimeoutMs?: number;
+  maxClientMessagesPerWindow?: number;
+  clientRateWindowMs?: number;
+  maxOutboundBufferBytes?: number;
+  maxPendingConnections?: number;
 }
 
 export class CompanionServer {
@@ -32,6 +42,11 @@ export class CompanionServer {
   private readonly authenticationTimers = new Map<WebSocket, NodeJS.Timeout>();
   private readonly processedCommandIds = new Set<string>();
   private controller?: WebSocket;
+  private controllerHeartbeatTimer?: NodeJS.Timeout;
+  private controllerTerminationTimer?: NodeJS.Timeout;
+  private controllerRateWindowStartedAt = 0;
+  private controllerRateWindowCount = 0;
+  private controllerConnectedNotified = false;
   private stopping = false;
 
   private constructor(
@@ -88,8 +103,10 @@ export class CompanionServer {
 
     for (const timer of this.authenticationTimers.values()) clearTimeout(timer);
     this.authenticationTimers.clear();
+    this.clearControllerHeartbeat();
+    this.clearControllerTermination();
 
-    for (const socket of this.sockets) {
+    for (const socket of this.server.clients) {
       if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
         socket.close(1001, reason.slice(0, 123));
       }
@@ -103,7 +120,7 @@ export class CompanionServer {
         resolve();
       };
       const forceTimer = setTimeout(() => {
-        for (const socket of this.sockets) socket.terminate();
+        for (const socket of this.server.clients) socket.terminate();
         finish();
       }, 500);
       forceTimer.unref();
@@ -116,16 +133,32 @@ export class CompanionServer {
 
     this.sockets.clear();
     this.controller = undefined;
+    this.controllerConnectedNotified = false;
+    this.controllerRateWindowStartedAt = 0;
+    this.controllerRateWindowCount = 0;
   }
 
   private handleConnection(socket: WebSocket): void {
-    this.sockets.add(socket);
     socket.on("error", () => undefined);
 
-    if (this.stopping || this.isControllerConnected()) {
+    if (this.stopping) {
+      socket.close(1001, "Pi Companion is stopping.");
+      return;
+    }
+    if (this.controller) {
       socket.close(CLOSE_CODES.controllerAlreadyConnected, "A controller is already connected.");
       return;
     }
+    if (
+      this.sockets.size >=
+      (this.options.maxPendingConnections ?? MAX_PENDING_CONNECTIONS)
+    ) {
+      socket.close(CLOSE_CODES.rateLimited, "Too many pending connections.");
+      return;
+    }
+
+    this.sockets.add(socket);
+    socket.on("close", () => this.handleTrackedSocketClose(socket));
 
     const authenticationTimer = setTimeout(() => {
       this.authenticationTimers.delete(socket);
@@ -139,6 +172,10 @@ export class CompanionServer {
     socket.on("message", (data, isBinary) => {
       if (isBinary) {
         socket.close(1003, "Binary messages are not supported.");
+        return;
+      }
+      if (authenticated && !this.consumeClientMessage()) {
+        this.closeControllerWithGrace(socket, CLOSE_CODES.rateLimited, "Message rate limit exceeded.");
         return;
       }
 
@@ -169,7 +206,7 @@ export class CompanionServer {
           return;
         }
 
-        if (this.isControllerConnected()) {
+        if (this.controller) {
           socket.close(CLOSE_CODES.controllerAlreadyConnected, "A controller is already connected.");
           return;
         }
@@ -178,22 +215,37 @@ export class CompanionServer {
         this.authenticationTimers.delete(socket);
         authenticated = true;
         this.controller = socket;
+        this.controllerRateWindowStartedAt = Date.now();
+        this.controllerRateWindowCount = 0;
         this.processedCommandIds.clear();
 
-        this.send(
+        const acceptedSent = this.send(
           socket,
           createEnvelope("pair.accepted", {
             sessionId: this.options.sessionId,
             protocolVersion: PROTOCOL_VERSION,
           }),
         );
-        this.send(socket, createEnvelope("session.snapshot", this.options.createSnapshot()));
+        const snapshotSent =
+          acceptedSent &&
+          this.send(socket, createEnvelope("session.snapshot", this.options.createSnapshot()));
+        if (!snapshotSent) return;
+
+        this.armControllerHeartbeat(socket);
+        this.controllerConnectedNotified = true;
         this.options.onControllerConnected();
         return;
       }
 
+      this.armControllerHeartbeat(socket);
+
       if (parsed.message.type === "pair.request") {
         this.sendProtocolError(socket, "unknown_type", "The controller is already paired.");
+        return;
+      }
+
+      if (parsed.message.type === "ping") {
+        this.send(socket, createEnvelope("pong", {}, parsed.message.id));
         return;
       }
 
@@ -219,19 +271,76 @@ export class CompanionServer {
       }
       this.sendCommandAck(socket, parsed.message, acknowledgement);
     });
+  }
 
-    socket.on("close", () => {
-      const timer = this.authenticationTimers.get(socket);
-      if (timer) clearTimeout(timer);
-      this.authenticationTimers.delete(socket);
-      this.sockets.delete(socket);
+  private handleTrackedSocketClose(socket: WebSocket): void {
+    const timer = this.authenticationTimers.get(socket);
+    if (timer) clearTimeout(timer);
+    this.authenticationTimers.delete(socket);
+    this.sockets.delete(socket);
 
-      if (this.controller === socket) {
-        this.controller = undefined;
-        this.processedCommandIds.clear();
-        if (!this.stopping) this.options.onControllerDisconnected();
+    if (this.controller === socket) {
+      const notifyDisconnected = this.controllerConnectedNotified;
+      this.clearControllerHeartbeat();
+      this.clearControllerTermination();
+      this.controller = undefined;
+      this.controllerConnectedNotified = false;
+      this.controllerRateWindowStartedAt = 0;
+      this.controllerRateWindowCount = 0;
+      this.processedCommandIds.clear();
+      if (!this.stopping && notifyDisconnected) this.options.onControllerDisconnected();
+    }
+  }
+
+  private armControllerHeartbeat(socket: WebSocket): void {
+    this.clearControllerHeartbeat();
+    this.controllerHeartbeatTimer = setTimeout(() => {
+      this.controllerHeartbeatTimer = undefined;
+      if (this.controller === socket && socket.readyState === WebSocket.OPEN) {
+        this.closeControllerWithGrace(socket, CLOSE_CODES.heartbeatTimeout, "Heartbeat timed out.");
       }
-    });
+    }, this.options.heartbeatTimeoutMs ?? HEARTBEAT_TIMEOUT_MS);
+    this.controllerHeartbeatTimer.unref();
+  }
+
+  private consumeClientMessage(): boolean {
+    const now = Date.now();
+    const windowMs = this.options.clientRateWindowMs ?? CLIENT_RATE_WINDOW_MS;
+    if (now - this.controllerRateWindowStartedAt >= windowMs) {
+      this.controllerRateWindowStartedAt = now;
+      this.controllerRateWindowCount = 0;
+    }
+
+    this.controllerRateWindowCount += 1;
+    return (
+      this.controllerRateWindowCount <=
+      (this.options.maxClientMessagesPerWindow ?? MAX_CLIENT_MESSAGES_PER_WINDOW)
+    );
+  }
+
+  private closeControllerWithGrace(socket: WebSocket, code: number, reason: string): void {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    socket.close(code, reason.slice(0, 123));
+    this.clearControllerTermination();
+    this.controllerTerminationTimer = setTimeout(() => {
+      this.controllerTerminationTimer = undefined;
+      if (this.controller === socket && socket.readyState !== WebSocket.CLOSED) {
+        socket.terminate();
+      }
+    }, 1_000);
+    this.controllerTerminationTimer.unref();
+  }
+
+  private clearControllerHeartbeat(): void {
+    if (!this.controllerHeartbeatTimer) return;
+    clearTimeout(this.controllerHeartbeatTimer);
+    this.controllerHeartbeatTimer = undefined;
+  }
+
+  private clearControllerTermination(): void {
+    if (!this.controllerTerminationTimer) return;
+    clearTimeout(this.controllerTerminationTimer);
+    this.controllerTerminationTimer = undefined;
   }
 
   private sendCommandAck(
@@ -260,7 +369,29 @@ export class CompanionServer {
     );
   }
 
-  private send(socket: WebSocket, message: unknown): void {
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+  private send(socket: WebSocket, message: unknown): boolean {
+    if (socket.readyState !== WebSocket.OPEN) return false;
+
+    const serialized = JSON.stringify(message);
+    const outboundBytes = Buffer.byteLength(serialized, "utf8");
+    if (
+      socket.bufferedAmount + outboundBytes >
+      (this.options.maxOutboundBufferBytes ?? MAX_OUTBOUND_BUFFER_BYTES)
+    ) {
+      this.closeControllerWithGrace(
+        socket,
+        CLOSE_CODES.slowController,
+        "Controller is not consuming messages quickly enough.",
+      );
+      return false;
+    }
+
+    try {
+      socket.send(serialized);
+      return true;
+    } catch {
+      socket.terminate();
+      return false;
+    }
   }
 }

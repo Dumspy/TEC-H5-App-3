@@ -1,10 +1,10 @@
 # Pi Companion protocol v1
 
-Status: Implemented through delivery slice 5
+Status: Delivery slice 6 hardening in progress
 
 Transport: UTF-8 JSON messages over one authenticated WebSocket
 
-This document is the canonical wire contract through delivery slice 5. Because the MVP is unreleased, slices 3 through 5 revise protocol v1 in lockstep across the extension and app; a protocol v2 is not required. Slice 3 added optional bounded tool detail and ordered historical tool cards in snapshots. Slice 4 added the explicitly allowlisted comment and abort commands plus correlated acknowledgements. Slice 5 adds the generic permission-dialog projection and response command while leaving the existing permission extension as the sole decision authority. Later slices must retain the versioned envelope and authentication ordering.
+This document is the canonical wire contract through the implemented portion of delivery slice 6. Because the MVP is unreleased, slices 3 through 6 revise protocol v1 in lockstep across the extension and app; a protocol v2 is not required. Slice 3 added optional bounded tool detail and ordered historical tool cards in snapshots. Slice 4 added the explicitly allowlisted comment and abort commands plus correlated acknowledgements. Slice 5 added the generic permission-dialog projection and response command while leaving the existing permission extension as the sole decision authority. Slice 6 adds authenticated heartbeat messages while retaining the versioned envelope and authentication ordering.
 
 ## Pairing payload
 
@@ -37,6 +37,14 @@ Every WebSocket message is one JSON object:
 ```
 
 `timestamp` is Unix time in milliseconds. Unknown versions, unknown types, binary frames, and malformed payloads are rejected. The server accepts at most 16 KiB per client frame during this slice.
+
+## Resource limits
+
+Before one controller authenticates, the host tracks at most eight concurrent pending sockets; excess sockets close with `4429`. After authentication, every client text message—including heartbeats, commands, and malformed attempts—counts against a fixed limit of 60 messages per 10-second window. Exceeding it closes with `4429`. Binary frames remain unsupported and close immediately.
+
+Before queueing any host frame, the server checks the socket's existing buffered bytes plus the next serialized frame. If the total would exceed 4 MiB, it closes the slow controller with `4420` and force-terminates a stuck close handshake after a short grace period. The server does not retain an application-level event replay queue. Reconnection therefore receives a fresh snapshot rather than buffered missed events.
+
+The handled interaction-command ID set remains capped at 256 IDs per authenticated controller. Authentication timers, heartbeat timers, forced-termination timers, rate counters, command IDs, and tracked sockets are cleared when their connection closes or the server stops.
 
 ## Authentication
 
@@ -71,6 +79,46 @@ Every WebSocket message is one JSON object:
   "payload": { "sessionId": "pi-session-id", "protocolVersion": 1 }
 }
 ```
+
+## Heartbeats
+
+Heartbeats begin only after `pair.accepted`. The app sends a `ping` every 15 seconds while the authenticated socket is active and expects the matching `pong` within 10 seconds. The host resets its 45-second controller-liveness deadline whenever it receives a valid authenticated client message. If that deadline expires, the host closes with code `4410`. A heartbeat timeout is a temporary connection failure rather than an authentication decision; slice 6 reconnection may re-authenticate with the same in-memory token while the host is still sharing.
+
+Heartbeat timers are cancelled when the socket closes, the app explicitly unpairs, `/companion stop` runs, or the Pi session shuts down. Heartbeats never resolve dialogs or acknowledge interaction commands.
+
+### `ping` (app to host)
+
+```json
+{
+  "v": 1,
+  "id": "client-heartbeat-id",
+  "type": "ping",
+  "timestamp": 1234567890,
+  "payload": {}
+}
+```
+
+### `pong` (host to app)
+
+```json
+{
+  "v": 1,
+  "id": "client-heartbeat-id",
+  "type": "pong",
+  "timestamp": 1234567890,
+  "payload": {}
+}
+```
+
+The `pong` envelope reuses the corresponding `ping` ID. A malformed heartbeat follows the normal protocol-error behavior and does not count as valid controller activity.
+
+## Reconnection
+
+Temporary network and heartbeat failures are retried only while the app is active. The app uses bounded exponential delays of 500 ms, 1 s, 2 s, 4 s, 8 s, and 8 s, then stops automatic retries and offers pairing again. Entering the background closes the active socket without discarding the in-memory pairing details; returning to the foreground starts an immediate reconnect. A full app restart still requires rescanning.
+
+Every reconnect creates a new socket, sends a new `pair.request` with the same in-memory token, and receives a fresh `pair.accepted` plus authoritative `session.snapshot`. The app replaces its projected session state from that snapshot rather than replaying missed events. Consequently, only dialogs that remain pending reappear, while terminal-resolved dialogs are removed. Pending interaction commands are rejected on disconnect and are never silently retransmitted.
+
+Automatic retries stop immediately after explicit app unpairing, authentication rejection (`4401`), another-controller rejection (`4403`), protocol mismatch (`4406`), invalid host protocol data (`1002`), slow-controller protection (`4420`), connection/rate limiting (`4429`), or host stop/shutdown (`1001`). Authentication timeout, abnormal network loss, and heartbeat timeout remain retryable while attempts and foreground state permit.
 
 ## Initial snapshot
 

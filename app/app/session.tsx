@@ -26,6 +26,7 @@ const STATUS_LABELS: Record<ConnectionStatus, string> = {
   connecting: 'Connecting',
   authenticating: 'Authenticating',
   connected: 'Connected',
+  reconnecting: 'Reconnecting',
   disconnected: 'Disconnected',
 };
 
@@ -152,9 +153,19 @@ export default function SessionScreen() {
           ) : null}
         </View>
 
-      {connection.status === 'disconnected' && connection.error ? (
-        <View style={styles.errorBanner}>
-          <Text style={styles.errorText}>{connection.error}</Text>
+      {(connection.status === 'disconnected' || connection.status === 'reconnecting') &&
+      connection.error ? (
+        <View
+          style={
+            connection.status === 'reconnecting' ? styles.reconnectingBanner : styles.errorBanner
+          }>
+          <Text
+            accessibilityLiveRegion="polite"
+            style={
+              connection.status === 'reconnecting' ? styles.reconnectingText : styles.errorText
+            }>
+            {connection.error}
+          </Text>
         </View>
       ) : null}
 
@@ -373,6 +384,8 @@ const styles = StyleSheet.create({
   statusText: { color: '#3c475b', fontSize: 12, fontWeight: '700' },
   errorBanner: { paddingHorizontal: 20, paddingVertical: 11, backgroundColor: '#fdebed' },
   errorText: { color: '#9d2430', fontSize: 13, lineHeight: 18 },
+  reconnectingBanner: { paddingHorizontal: 20, paddingVertical: 11, backgroundColor: '#fff4dc' },
+  reconnectingText: { color: '#8b5a17', fontSize: 13, lineHeight: 18 },
   content: { padding: 18, paddingBottom: 28, gap: 12 },
   truncatedNotice: { color: '#8b5a17', fontSize: 12, textAlign: 'center' },
   sectionTitle: { marginTop: 8, color: '#58647a', fontSize: 12, letterSpacing: 0.8, fontWeight: '800' },

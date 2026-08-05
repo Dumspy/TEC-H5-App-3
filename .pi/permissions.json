@@ -2,11 +2,13 @@
   "rules": {
     "external_directory": {
       "**": "ask",
-      "/nix/**": "allow"
+      "/nix/**": "allow",
+      "**/node_modules/react-native/**": "allow"
     },
     "read": {
       "**": "allow",
-      "**/node_modules/pi-monorepo/**": "allow"
+      "**/node_modules/pi-monorepo/**": "allow",
+      "**/node_modules/react-native/**": "allow"
     }
   }
 }
