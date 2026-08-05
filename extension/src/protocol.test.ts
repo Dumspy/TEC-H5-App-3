@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { PROTOCOL_VERSION, parseClientMessage } from "./protocol.js";
+import {
+  MAX_COMMENT_TEXT_BYTES,
+  PROTOCOL_VERSION,
+  parseClientMessage,
+} from "./protocol.js";
 
 function request(overrides: Record<string, unknown> = {}) {
   return JSON.stringify({
@@ -17,7 +21,9 @@ function request(overrides: Record<string, unknown> = {}) {
 test("accepts a valid pair request", () => {
   const result = parseClientMessage(request());
   assert.equal(result.ok, true);
-  if (result.ok) assert.equal(result.message.payload.token, "A".repeat(43));
+  if (result.ok && result.message.type === "pair.request") {
+    assert.equal(result.message.payload.token, "A".repeat(43));
+  }
 });
 
 test("rejects unsupported versions and malformed tokens", () => {
@@ -30,7 +36,38 @@ test("rejects unsupported versions and malformed tokens", () => {
   if (!tokenResult.ok) assert.equal(tokenResult.error.code, "invalid_message");
 });
 
-test("rejects unknown first-message types", () => {
+test("accepts allowlisted interaction commands", () => {
+  const commentResult = parseClientMessage(
+    request({ type: "comment.send", payload: { text: "Please continue", mode: "auto" } }),
+  );
+  assert.equal(commentResult.ok, true);
+  if (commentResult.ok) assert.equal(commentResult.message.type, "comment.send");
+
+  const abortResult = parseClientMessage(request({ type: "run.abort", payload: {} }));
+  assert.equal(abortResult.ok, true);
+  if (abortResult.ok) assert.equal(abortResult.message.type, "run.abort");
+});
+
+test("rejects malformed interaction payloads", () => {
+  for (const payload of [
+    { text: "", mode: "auto" },
+    { text: "Please continue", mode: "later" },
+    { text: "é".repeat(MAX_COMMENT_TEXT_BYTES / 2 + 1), mode: "auto" },
+    { text: "Please continue", mode: "auto", rawArgs: {} },
+  ]) {
+    const result = parseClientMessage(request({ type: "comment.send", payload }));
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.error.code, "invalid_message");
+  }
+
+  const abortResult = parseClientMessage(request({ type: "run.abort", payload: { force: true } }));
+  assert.equal(abortResult.ok, false);
+
+  const extraEnvelopeField = parseClientMessage(request({ rawArguments: {} }));
+  assert.equal(extraEnvelopeField.ok, false);
+});
+
+test("rejects unknown message types", () => {
   const result = parseClientMessage(request({ type: "ping" }));
   assert.equal(result.ok, false);
   if (!result.ok) assert.equal(result.error.code, "unknown_type");

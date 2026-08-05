@@ -1,12 +1,16 @@
 import { useRouter } from 'expo-router';
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import {
+  ActivityIndicator,
+  KeyboardAvoidingView,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -36,10 +40,58 @@ export default function SessionScreen() {
   const session = connection.session;
   const scrollRef = useRef<ScrollView>(null);
   const shouldFollowRef = useRef(true);
+  const [draft, setDraft] = useState('');
+  const [sendingMode, setSendingMode] = useState<'auto' | 'followUp'>();
+  const [aborting, setAborting] = useState(false);
+  const [interactionMessage, setInteractionMessage] = useState<{
+    kind: 'info' | 'error';
+    text: string;
+  }>();
 
   const pairAgain = () => {
     connection.disconnect();
     router.replace('/');
+  };
+
+  const sendComment = async (mode: 'auto' | 'followUp') => {
+    if (sendingMode) return;
+    setSendingMode(mode);
+    setInteractionMessage(undefined);
+    try {
+      const acknowledgement = await connection.sendComment(draft, mode);
+      setDraft('');
+      setInteractionMessage({
+        kind: 'info',
+        text: acknowledgement.message ?? (mode === 'followUp' ? 'Follow-up queued.' : 'Comment sent.'),
+      });
+    } catch (error) {
+      setInteractionMessage({
+        kind: 'error',
+        text: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setSendingMode(undefined);
+    }
+  };
+
+  const abortRun = async () => {
+    if (aborting) return;
+    setAborting(true);
+    setInteractionMessage(undefined);
+    try {
+      const acknowledgement = await connection.abortRun();
+      setInteractionMessage({
+        kind: 'info',
+        text: acknowledgement.message ?? 'Stop requested.',
+      });
+    } catch (error) {
+      setInteractionMessage({
+        kind: 'error',
+        text: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setAborting(false);
+    }
   };
 
   const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -53,25 +105,45 @@ export default function SessionScreen() {
       item.kind === 'tool' || item.message.text.length > 0 || item.message.status === 'streaming',
   );
 
+  const canSend = connection.status === 'connected' && Boolean(session) && draft.trim().length > 0;
+  const isRunning = session?.runState === 'running';
+
   return (
-    <SafeAreaView style={styles.safeArea} edges={['bottom']}>
-      <View style={styles.header}>
-        <View style={styles.headerText}>
-          <Text style={styles.eyebrow}>PI COMPANION</Text>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <View style={styles.header}>
+          <View style={styles.headerTopRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Disconnect and pair again"
+              hitSlop={8}
+              onPress={pairAgain}
+              style={({ pressed }) => [styles.headerPairButton, pressed && styles.pressedButton]}>
+              <Text style={styles.headerPairIcon}>‹</Text>
+              <Text style={styles.headerPairText}>Pair again</Text>
+            </Pressable>
+            <Text style={styles.eyebrow}>PI COMPANION</Text>
+            <View style={styles.statusPill}>
+              <View
+                style={[
+                  styles.statusDot,
+                  connection.status === 'connected' ? styles.connectedDot : styles.inactiveDot,
+                ]}
+              />
+              <Text style={styles.statusText}>{STATUS_LABELS[connection.status]}</Text>
+            </View>
+          </View>
           <Text style={styles.title} numberOfLines={1}>
-            {session?.session.name ?? session?.session.host ?? 'Active session'}
+            {session?.session.host ?? 'Active session'}
           </Text>
+          {session ? (
+            <Text style={styles.headerMeta}>
+              {RUN_STATE_LABELS[session.runState]} · Session {session.session.id.slice(0, 8)}
+            </Text>
+          ) : null}
         </View>
-        <View style={styles.statusPill}>
-          <View
-            style={[
-              styles.statusDot,
-              connection.status === 'connected' ? styles.connectedDot : styles.inactiveDot,
-            ]}
-          />
-          <Text style={styles.statusText}>{STATUS_LABELS[connection.status]}</Text>
-        </View>
-      </View>
 
       {connection.status === 'disconnected' && connection.error ? (
         <View style={styles.errorBanner}>
@@ -89,22 +161,6 @@ export default function SessionScreen() {
         }}>
         {session ? (
           <>
-            <View style={styles.sessionCard}>
-              <View style={styles.runStateRow}>
-                <View
-                  style={[
-                    styles.runStateDot,
-                    session.runState === 'idle' ? styles.idleDot : styles.runningDot,
-                  ]}
-                />
-                <Text style={styles.cardLabel}>LIVE SESSION</Text>
-              </View>
-              <Text style={styles.cardValue}>{session.session.host}</Text>
-              <Text style={styles.cardMeta}>
-                {RUN_STATE_LABELS[session.runState]} · Session {session.session.id.slice(0, 8)}
-              </Text>
-            </View>
-
             {session.truncated ? (
               <Text style={styles.truncatedNotice}>Showing the newest part of this session.</Text>
             ) : null}
@@ -170,30 +226,115 @@ export default function SessionScreen() {
       </ScrollView>
 
       <View style={styles.footer}>
-        <Pressable style={styles.pairButton} onPress={pairAgain}>
-          <Text style={styles.pairButtonText}>Disconnect and pair again</Text>
-        </Pressable>
+        {connection.status === 'connected' && session ? (
+          <>
+            {interactionMessage ? (
+              <Text
+                accessibilityLiveRegion="polite"
+                style={interactionMessage.kind === 'error' ? styles.commandError : styles.commandInfo}>
+                {interactionMessage.text}
+              </Text>
+            ) : null}
+            <TextInput
+              style={styles.composer}
+              value={draft}
+              onChangeText={setDraft}
+              placeholder={isRunning ? 'Steer the current run…' : 'Add a comment…'}
+              placeholderTextColor="#7c8799"
+              multiline
+              maxLength={8192}
+              editable={!sendingMode}
+              textAlignVertical="top"
+              accessibilityLabel="Comment to Pi"
+            />
+            <View style={styles.composerActions}>
+              {isRunning ? (
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.followUpButton,
+                    (!canSend || Boolean(sendingMode)) && styles.disabledButton,
+                    pressed && canSend && !sendingMode && styles.pressedButton,
+                  ]}
+                  disabled={!canSend || Boolean(sendingMode)}
+                  onPress={() => sendComment('followUp')}>
+                  {sendingMode === 'followUp' ? (
+                    <ActivityIndicator color="#116b58" />
+                  ) : (
+                    <Text style={styles.followUpButtonText}>Send after run</Text>
+                  )}
+                </Pressable>
+              ) : null}
+              <Pressable
+                style={({ pressed }) => [
+                  styles.sendButton,
+                  (!canSend || Boolean(sendingMode)) && styles.disabledButton,
+                  pressed && canSend && !sendingMode && styles.pressedButton,
+                ]}
+                disabled={!canSend || Boolean(sendingMode)}
+                onPress={() => sendComment('auto')}>
+                {sendingMode === 'auto' ? (
+                  <ActivityIndicator color="#ffffff" />
+                ) : (
+                  <Text style={styles.sendButtonText}>{isRunning ? 'Steer now' : 'Send comment'}</Text>
+                )}
+              </Pressable>
+            </View>
+            {isRunning ? (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.stopButton,
+                  aborting && styles.disabledButton,
+                  pressed && !aborting && styles.pressedButton,
+                ]}
+                disabled={aborting}
+                onPress={abortRun}>
+                {aborting ? (
+                  <ActivityIndicator color="#9d2430" />
+                ) : (
+                  <Text style={styles.stopButtonText}>Stop current run</Text>
+                )}
+              </Pressable>
+            ) : null}
+          </>
+        ) : null}
       </View>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   safeArea: { flex: 1, backgroundColor: '#f4f6fa' },
   header: {
     paddingHorizontal: 20,
-    paddingTop: 14,
+    paddingTop: 10,
     paddingBottom: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
     backgroundColor: '#ffffff',
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: '#dce1ea',
   },
-  headerText: { flex: 1 },
-  eyebrow: { color: '#68748a', fontSize: 10, fontWeight: '800', letterSpacing: 1.3 },
-  title: { marginTop: 3, color: '#182033', fontSize: 21, fontWeight: '700' },
+  headerTopRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  headerPairButton: {
+    minWidth: 96,
+    minHeight: 36,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderRadius: 10,
+  },
+  headerPairIcon: { color: '#116b58', fontSize: 28, lineHeight: 30, fontWeight: '400' },
+  headerPairText: { color: '#116b58', fontSize: 13, fontWeight: '700' },
+  eyebrow: {
+    flex: 1,
+    color: '#68748a',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.3,
+    textAlign: 'center',
+  },
+  title: { marginTop: 10, color: '#182033', fontSize: 23, fontWeight: '700' },
+  headerMeta: { marginTop: 4, color: '#68748a', fontSize: 12 },
   statusPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -210,14 +351,6 @@ const styles = StyleSheet.create({
   errorBanner: { paddingHorizontal: 20, paddingVertical: 11, backgroundColor: '#fdebed' },
   errorText: { color: '#9d2430', fontSize: 13, lineHeight: 18 },
   content: { padding: 18, paddingBottom: 28, gap: 12 },
-  sessionCard: { borderRadius: 16, padding: 17, backgroundColor: '#182033' },
-  runStateRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  runStateDot: { width: 8, height: 8, borderRadius: 4 },
-  idleDot: { backgroundColor: '#7de2c3' },
-  runningDot: { backgroundColor: '#f4bd62' },
-  cardLabel: { color: '#7de2c3', fontSize: 10, letterSpacing: 1.2, fontWeight: '800' },
-  cardValue: { marginTop: 8, color: '#ffffff', fontSize: 20, fontWeight: '700' },
-  cardMeta: { marginTop: 6, color: '#b8c1d2', fontSize: 13 },
   truncatedNotice: { color: '#8b5a17', fontSize: 12, textAlign: 'center' },
   sectionTitle: { marginTop: 8, color: '#58647a', fontSize: 12, letterSpacing: 0.8, fontWeight: '800' },
   messageCard: { borderRadius: 15, padding: 15, borderWidth: StyleSheet.hairlineWidth },
@@ -241,11 +374,61 @@ const styles = StyleSheet.create({
   emptyTitle: { color: '#182033', fontSize: 20, fontWeight: '700' },
   emptyText: { marginTop: 8, color: '#68748a', fontSize: 14, lineHeight: 20, textAlign: 'center' },
   footer: {
-    padding: 16,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 8,
     backgroundColor: '#ffffff',
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: '#dce1ea',
   },
-  pairButton: { minHeight: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 14 },
-  pairButtonText: { color: '#9d2430', fontSize: 15, fontWeight: '700' },
+  commandInfo: { marginBottom: 8, color: '#116b58', fontSize: 12, fontWeight: '600' },
+  commandError: { marginBottom: 8, color: '#9d2430', fontSize: 12, fontWeight: '600' },
+  composer: {
+    minHeight: 48,
+    maxHeight: 96,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: '#cbd2de',
+    backgroundColor: '#f8f9fb',
+    color: '#182033',
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+    fontSize: 15,
+  },
+  composerActions: { marginTop: 9, flexDirection: 'row', justifyContent: 'flex-end', gap: 9 },
+  followUpButton: {
+    minHeight: 42,
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#9fcfc1',
+    backgroundColor: '#f1faf7',
+    paddingHorizontal: 12,
+  },
+  followUpButtonText: { color: '#116b58', fontSize: 14, fontWeight: '700' },
+  sendButton: {
+    minHeight: 42,
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 12,
+    backgroundColor: '#116b58',
+    paddingHorizontal: 12,
+  },
+  sendButtonText: { color: '#ffffff', fontSize: 14, fontWeight: '700' },
+  stopButton: {
+    minHeight: 42,
+    marginTop: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#e7b9bf',
+    backgroundColor: '#fff5f6',
+  },
+  stopButtonText: { color: '#9d2430', fontSize: 14, fontWeight: '700' },
+  disabledButton: { opacity: 0.45 },
+  pressedButton: { opacity: 0.72 },
 });

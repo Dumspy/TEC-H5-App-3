@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 export const PROTOCOL_VERSION = 1 as const;
 export const MAX_CLIENT_MESSAGE_BYTES = 16 * 1024;
+export const MAX_COMMENT_TEXT_BYTES = 8 * 1024;
 export const AUTHENTICATION_TIMEOUT_MS = 10_000;
 
 export const CLOSE_CODES = {
@@ -20,8 +21,20 @@ export interface WireEnvelope<TType extends string = string, TPayload = unknown>
 }
 
 export type PairRequest = WireEnvelope<"pair.request", { token: string }>;
+export type CommentDeliveryMode = "auto" | "steer" | "followUp";
+export type CommentSendCommand = WireEnvelope<
+  "comment.send",
+  { text: string; mode: CommentDeliveryMode }
+>;
+export type RunAbortCommand = WireEnvelope<"run.abort", Record<string, never>>;
+export type InteractionCommand = CommentSendCommand | RunAbortCommand;
+export type ClientMessage = PairRequest | InteractionCommand;
 
-export type ClientMessage = PairRequest;
+export type CommandAckPayload = {
+  commandType: InteractionCommand["type"];
+  status: "accepted" | "rejected";
+  message?: string;
+};
 
 export interface ProtocolParseError {
   code: "invalid_message" | "unsupported_version" | "unknown_type";
@@ -35,10 +48,11 @@ export type ProtocolParseResult =
 export function createEnvelope<TType extends string, TPayload>(
   type: TType,
   payload: TPayload,
+  id: string = randomUUID(),
 ): WireEnvelope<TType, TPayload> {
   return {
     v: PROTOCOL_VERSION,
-    id: randomUUID(),
+    id,
     type,
     timestamp: Date.now(),
     payload,
@@ -60,6 +74,9 @@ export function parseClientMessage(text: string): ProtocolParseResult {
   if (!isRecord(value)) {
     return invalid("Message must be a JSON object.");
   }
+  if (!hasExactKeys(value, ["v", "id", "type", "timestamp", "payload"])) {
+    return invalid("Message envelope contains missing or unsupported fields.");
+  }
 
   if (value.v !== PROTOCOL_VERSION) {
     return {
@@ -79,28 +96,52 @@ export function parseClientMessage(text: string): ProtocolParseResult {
     return invalid("Message timestamp is missing or invalid.");
   }
 
-  if (value.type !== "pair.request") {
-    return {
-      ok: false,
-      error: {
-        code: "unknown_type",
-        message: `Message type ${String(value.type)} is not supported before authentication.`,
-      },
-    };
+  if (value.type === "pair.request") {
+    if (!hasExactKeys(value.payload, ["token"]) || !isPairingToken(value.payload.token)) {
+      return invalid("pair.request payload is invalid.");
+    }
+    return { ok: true, message: value as unknown as PairRequest };
   }
 
-  if (!isRecord(value.payload) || !isPairingToken(value.payload.token)) {
-    return invalid("pair.request payload is invalid.");
+  if (value.type === "comment.send") {
+    if (
+      !hasExactKeys(value.payload, ["text", "mode"]) ||
+      !isCommentText(value.payload.text) ||
+      !isCommentDeliveryMode(value.payload.mode)
+    ) {
+      return invalid("comment.send payload is invalid.");
+    }
+    return { ok: true, message: value as unknown as CommentSendCommand };
+  }
+
+  if (value.type === "run.abort") {
+    if (!hasExactKeys(value.payload, [])) return invalid("run.abort payload is invalid.");
+    return { ok: true, message: value as unknown as RunAbortCommand };
   }
 
   return {
-    ok: true,
-    message: value as unknown as PairRequest,
+    ok: false,
+    error: {
+      code: "unknown_type",
+      message: `Message type ${String(value.type)} is not supported.`,
+    },
   };
 }
 
 export function isPairingToken(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
+}
+
+function isCommentText(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    Buffer.byteLength(value, "utf8") <= MAX_COMMENT_TEXT_BYTES
+  );
+}
+
+function isCommentDeliveryMode(value: unknown): value is CommentDeliveryMode {
+  return value === "auto" || value === "steer" || value === "followUp";
 }
 
 function invalid(message: string): ProtocolParseResult {
@@ -109,6 +150,12 @@ function invalid(message: string): ProtocolParseResult {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasExactKeys(value: unknown, expected: string[]): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  const keys = Object.keys(value);
+  return keys.length === expected.length && expected.every((key) => keys.includes(key));
 }
 
 function isNonEmptyLimitedString(value: unknown, maxLength: number): value is string {

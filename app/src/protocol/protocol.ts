@@ -1,5 +1,6 @@
 export const PROTOCOL_VERSION = 1 as const;
 export const MAX_MESSAGE_TEXT_LENGTH = 65_536;
+export const MAX_COMMENT_TEXT_BYTES = 8 * 1024;
 export const MAX_TOOL_NAME_LENGTH = 64;
 export const MAX_TOOL_TITLE_LENGTH = 80;
 export const MAX_TOOL_SUMMARY_LENGTH = 256;
@@ -15,6 +16,8 @@ export interface WireEnvelope<TType extends string = string, TPayload = unknown>
 
 export type RunState = 'idle' | 'running' | 'waiting-for-input';
 export type MessageCompletionStatus = 'completed' | 'aborted' | 'failed';
+export type CommentDeliveryMode = 'auto' | 'steer' | 'followUp';
+export type InteractionCommandType = 'comment.send' | 'run.abort';
 
 export interface PairAcceptedPayload {
   sessionId: string;
@@ -82,6 +85,12 @@ export interface ToolCompletedPayload extends Omit<ToolSnapshotPayload, 'status'
   status: 'succeeded' | 'failed';
 }
 
+export interface CommandAckPayload {
+  commandType: InteractionCommandType;
+  status: 'accepted' | 'rejected';
+  message?: string;
+}
+
 export interface ProtocolErrorPayload {
   code: string;
   message: string;
@@ -97,16 +106,26 @@ export type ServerMessage =
   | WireEnvelope<'message.completed', MessageCompletedPayload>
   | WireEnvelope<'tool.started', ToolStartedPayload>
   | WireEnvelope<'tool.completed', ToolCompletedPayload>
+  | WireEnvelope<'command.ack', CommandAckPayload>
   | WireEnvelope<'protocol.error', ProtocolErrorPayload>;
 
 export function createPairRequest(token: string): WireEnvelope<'pair.request', { token: string }> {
-  return {
-    v: PROTOCOL_VERSION,
-    id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-    type: 'pair.request',
-    timestamp: Date.now(),
-    payload: { token },
-  };
+  return createClientEnvelope('pair.request', { token });
+}
+
+export function createCommentCommand(
+  text: string,
+  mode: CommentDeliveryMode,
+): WireEnvelope<'comment.send', { text: string; mode: CommentDeliveryMode }> {
+  if (text.trim().length === 0) throw new Error('Enter a comment before sending.');
+  if (utf8ByteLength(text) > MAX_COMMENT_TEXT_BYTES) {
+    throw new Error('Comments are limited to 8 KiB of text.');
+  }
+  return createClientEnvelope('comment.send', { text, mode });
+}
+
+export function createAbortCommand(): WireEnvelope<'run.abort', Record<string, never>> {
+  return createClientEnvelope('run.abort', {});
 }
 
 export function parseServerMessage(raw: string): ServerMessage {
@@ -200,6 +219,13 @@ export function parseServerMessage(raw: string): ServerMessage {
     return value as unknown as ServerMessage;
   }
 
+  if (value.type === 'command.ack') {
+    if (!isCommandAck(value.payload)) {
+      throw new Error('The host sent an invalid command acknowledgement.');
+    }
+    return value as unknown as ServerMessage;
+  }
+
   if (value.type === 'protocol.error') {
     if (
       !isRecord(value.payload) ||
@@ -213,6 +239,32 @@ export function parseServerMessage(raw: string): ServerMessage {
   }
 
   throw new Error(`The host sent an unsupported message type: ${String(value.type)}.`);
+}
+
+function createClientEnvelope<TType extends string, TPayload>(
+  type: TType,
+  payload: TPayload,
+): WireEnvelope<TType, TPayload> {
+  return {
+    v: PROTOCOL_VERSION,
+    id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    type,
+    timestamp: Date.now(),
+    payload,
+  };
+}
+
+function isCommandAck(value: unknown): value is CommandAckPayload {
+  if (!isRecord(value)) return false;
+  const allowedFields = new Set(['commandType', 'status', 'message']);
+  const fields = Object.keys(value);
+  return (
+    (fields.length === 2 || fields.length === 3) &&
+    fields.every((field) => allowedFields.has(field)) &&
+    (value.commandType === 'comment.send' || value.commandType === 'run.abort') &&
+    (value.status === 'accepted' || value.status === 'rejected') &&
+    (value.message === undefined || isLimitedString(value.message, 512))
+  );
 }
 
 function isSessionSnapshot(value: unknown): value is SessionSnapshotPayload {

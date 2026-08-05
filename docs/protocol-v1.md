@@ -1,10 +1,10 @@
 # Pi Companion protocol v1
 
-Status: Implemented through delivery slice 3
+Status: Implemented through delivery slice 4
 
 Transport: UTF-8 JSON messages over one authenticated WebSocket
 
-This document is the canonical wire contract through delivery slice 3. Because the MVP is unreleased, slice 3 revises protocol v1 in lockstep across the extension and app to add optional bounded tool detail and ordered historical tool cards in snapshots; a protocol v2 is not required. Later slices may add the message types already reserved in `docs/design.md`, but must retain the versioned envelope and authentication ordering.
+This document is the canonical wire contract through delivery slice 4. Because the MVP is unreleased, slices 3 and 4 revise protocol v1 in lockstep across the extension and app; a protocol v2 is not required. Slice 3 added optional bounded tool detail and ordered historical tool cards in snapshots. Slice 4 adds the explicitly allowlisted comment and abort commands plus correlated acknowledgements. Later slices may add the message types already reserved in `docs/design.md`, but must retain the versioned envelope and authentication ordering.
 
 ## Pairing payload
 
@@ -265,6 +265,69 @@ Allowlisted built-in projections:
 Project paths use project-relative summaries. Paths outside the Pi working directory use a compact basename summary and may be transmitted as absolute paths in `detail`. The app renders every card compactly by default and makes it pressable only when the summary is visually truncated and `detail` exists. Pressing replaces the clipped summary in the same text area with the complete transmitted detail; pressing again collapses it. There is no separate detail block, visible show/hide control, verbose-result message, or fetch-more message in protocol v1.
 
 The 4 KiB bound prevents unlimited wire strings but does not make path/command detail non-sensitive. Absolute paths can reveal usernames and directory layouts, commands can contain inline credentials, and raw LAN `ws://` traffic remains plaintext. Dedicated credential fields remain prohibited, but the projector cannot reliably identify every credential embedded in shell syntax.
+
+## Interaction commands
+
+After authentication, the controller may send only the interaction commands below. They are applied through Pi's existing `pi.sendUserMessage()` and `ctx.abort()` APIs; Companion does not expose a generic Pi command, slash-command, or tool endpoint. Command acceptance never inserts transcript content directly. Projected Pi message and session-state lifecycle events remain the source of truth for the app transcript and run state.
+
+Command IDs are non-empty strings of at most 128 characters. The controller creates a new ID for every command. The host remembers a bounded set of recently handled IDs for the active controller and rejects a duplicate without applying it again.
+
+### `comment.send` (app to host)
+
+```json
+{
+  "v": 1,
+  "id": "client-command-id",
+  "type": "comment.send",
+  "timestamp": 1234567890,
+  "payload": {
+    "text": "Please focus on the failing test",
+    "mode": "auto"
+  }
+}
+```
+
+Rules:
+
+- `text` must contain at least one non-whitespace character and is limited to 8 KiB (8192 UTF-8 bytes). It is passed as user text without truncation or reinterpretation.
+- `mode` is exactly `auto`, `steer`, or `followUp`.
+- When Pi is idle, every mode sends an immediate normal user message and starts a turn.
+- When Pi is busy, `auto` and `steer` use Pi's `steer` delivery behavior; `followUp` uses Pi's `followUp` delivery behavior.
+- The mobile primary action uses `auto`, so a busy-session comment defaults to steering. The explicit secondary action uses `followUp`.
+
+### `run.abort` (app to host)
+
+```json
+{
+  "v": 1,
+  "id": "client-command-id",
+  "type": "run.abort",
+  "timestamp": 1234567890,
+  "payload": {}
+}
+```
+
+The payload must be an empty object. If Pi is busy, Companion calls `ctx.abort()` and accepts the command. If Pi is already idle, the command is rejected without changing session state. Abort does not create a separate cancellation mechanism, clear the transcript, or synthesize completion state.
+
+### `command.ack` (host to app)
+
+Every valid `comment.send` or `run.abort` command receives one acknowledgement whose envelope `id` exactly matches the command ID:
+
+```json
+{
+  "v": 1,
+  "id": "client-command-id",
+  "type": "command.ack",
+  "timestamp": 1234567890,
+  "payload": {
+    "commandType": "comment.send",
+    "status": "accepted",
+    "message": "Steering comment queued."
+  }
+}
+```
+
+`commandType` is `comment.send` or `run.abort`; `status` is `accepted` or `rejected`. `message` is an optional, non-sensitive user-facing description limited to 512 characters. An acknowledgement reports whether the host accepted the command for application; it is not transcript or run-state data. Malformed envelopes/payloads and unknown message types receive `protocol.error` instead of `command.ack` and do not invoke Pi APIs.
 
 ## Errors
 

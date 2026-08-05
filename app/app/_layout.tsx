@@ -16,7 +16,7 @@ export default function RootLayout() {
           <Stack.Screen name="index" options={{ headerShown: false }} />
           <Stack.Screen
             name="session"
-            options={{ title: 'Session', headerBackVisible: false, gestureEnabled: false }}
+            options={{ headerShown: false, gestureEnabled: false }}
           />
         </Stack>
         <StatusBar style="auto" />

@@ -21,6 +21,7 @@ test("sends no session data until authentication, then sends acknowledgement and
     token,
     sessionId: "session-1",
     createSnapshot: () => snapshot,
+    onCommand: (command) => ({ commandType: command.type, status: "accepted" }),
     onControllerConnected: () => undefined,
     onControllerDisconnected: () => undefined,
   });
@@ -62,6 +63,7 @@ test("rejects an invalid pairing token", async (t) => {
     token: generatePairingToken(),
     sessionId: "session-1",
     createSnapshot: () => snapshot,
+    onCommand: (command) => ({ commandType: command.type, status: "accepted" }),
     onControllerConnected: () => undefined,
     onControllerDisconnected: () => undefined,
   });
@@ -79,6 +81,55 @@ test("rejects an invalid pairing token", async (t) => {
   assert.equal(code, CLOSE_CODES.authenticationFailed);
 });
 
+test("acknowledges authenticated commands with their id and handles duplicates once", async (t) => {
+  const token = generatePairingToken();
+  const handled: string[] = [];
+  const server = await CompanionServer.start({
+    host: "127.0.0.1",
+    token,
+    sessionId: "session-1",
+    createSnapshot: () => snapshot,
+    onCommand: (command) => {
+      handled.push(command.id);
+      return { commandType: command.type, status: "accepted", message: "Applied." };
+    },
+    onControllerConnected: () => undefined,
+    onControllerDisconnected: () => undefined,
+  });
+  t.after(() => server.stop("Test complete."));
+
+  const socket = new WebSocket(`ws://127.0.0.1:${server.port}`);
+  t.after(() => socket.terminate());
+  await onceOpen(socket);
+  const messages: Array<{ id: string; type: string; payload: Record<string, unknown> }> = [];
+  socket.on("message", (data) => messages.push(JSON.parse(data.toString("utf8"))));
+
+  socket.send(JSON.stringify(createEnvelope("pair.request", { token })));
+  await waitFor(() => messages.length === 2);
+
+  const command = createEnvelope(
+    "comment.send",
+    { text: "Please focus on tests", mode: "auto" as const },
+    "command-1",
+  );
+  socket.send(JSON.stringify(command));
+  await waitFor(() => messages.length === 3);
+
+  assert.equal(messages[2].type, "command.ack");
+  assert.equal(messages[2].id, "command-1");
+  assert.deepEqual(messages[2].payload, {
+    commandType: "comment.send",
+    status: "accepted",
+    message: "Applied.",
+  });
+
+  socket.send(JSON.stringify(command));
+  await waitFor(() => messages.length === 4);
+  assert.equal(messages[3].id, "command-1");
+  assert.equal(messages[3].payload.status, "rejected");
+  assert.deepEqual(handled, ["command-1"]);
+});
+
 function onceOpen(socket: WebSocket): Promise<void> {
   return new Promise((resolve, reject) => {
     socket.once("open", resolve);
@@ -92,4 +143,12 @@ function onceClose(socket: WebSocket): Promise<number> {
 
 function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+async function waitFor(predicate: () => boolean): Promise<void> {
+  const deadline = Date.now() + 1_000;
+  while (!predicate()) {
+    if (Date.now() >= deadline) throw new Error("Timed out waiting for WebSocket messages.");
+    await delay(5);
+  }
 }

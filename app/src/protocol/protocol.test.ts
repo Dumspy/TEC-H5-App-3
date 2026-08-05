@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  createAbortCommand,
+  createCommentCommand,
+  MAX_COMMENT_TEXT_BYTES,
   MAX_TOOL_DETAIL_LENGTH,
   parseServerMessage,
   PROTOCOL_VERSION,
@@ -71,6 +74,37 @@ test('parses session, message, and compact tool events', () => {
       'tool.started',
       'tool.completed',
     ],
+  );
+});
+
+test('creates bounded interaction commands and parses acknowledgements', () => {
+  const comment = createCommentCommand('Please focus on tests', 'auto');
+  const abort = createAbortCommand();
+  const acknowledgement = parseServerMessage(
+    envelope('command.ack', {
+      commandType: 'comment.send',
+      status: 'accepted',
+      message: 'Steering comment queued.',
+    }),
+  );
+
+  assert.equal(comment.type, 'comment.send');
+  assert.deepEqual(comment.payload, { text: 'Please focus on tests', mode: 'auto' });
+  assert.equal(abort.type, 'run.abort');
+  assert.deepEqual(abort.payload, {});
+  assert.equal(acknowledgement.type, 'command.ack');
+
+  assert.throws(() => createCommentCommand('   ', 'auto'), /Enter a comment/);
+  assert.throws(
+    () => createCommentCommand('é'.repeat(MAX_COMMENT_TEXT_BYTES / 2 + 1), 'auto'),
+    /8 KiB/,
+  );
+  assert.throws(
+    () =>
+      parseServerMessage(
+        envelope('command.ack', { commandType: 'shell.exec', status: 'accepted' }),
+      ),
+    /invalid command acknowledgement/,
   );
 });
 

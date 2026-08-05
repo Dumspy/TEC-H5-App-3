@@ -12,6 +12,7 @@ import {
   generatePairingToken,
   type NetworkCandidate,
 } from "./pairing.js";
+import { executeInteractionCommand } from "./interaction.js";
 import { LiveSessionProjector } from "./live-session.js";
 import { createSessionSnapshot } from "./project-session.js";
 import { CompanionServer } from "./server.js";
@@ -108,6 +109,12 @@ export default function companionExtension(pi: ExtensionAPI) {
             createSessionSnapshot(ctx, {
               sessionName: pi.getSessionName(),
               host: hostname(),
+            }),
+          onCommand: (command) =>
+            executeInteractionCommand(command, {
+              isIdle: () => ctx.isIdle(),
+              sendUserMessage: (text, options) => pi.sendUserMessage(text, options),
+              abort: () => ctx.abort(),
             }),
           onControllerConnected: () => {
             const current = runtime;

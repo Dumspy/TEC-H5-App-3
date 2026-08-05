@@ -10,6 +10,8 @@ import {
   PROTOCOL_VERSION,
   createEnvelope,
   parseClientMessage,
+  type CommandAckPayload,
+  type InteractionCommand,
 } from "./protocol.js";
 import type { SessionSnapshotPayload } from "./project-session.js";
 
@@ -18,6 +20,7 @@ interface CompanionServerOptions {
   token: string;
   sessionId: string;
   createSnapshot: () => SessionSnapshotPayload;
+  onCommand: (command: InteractionCommand) => CommandAckPayload;
   onControllerConnected: () => void;
   onControllerDisconnected: () => void;
 }
@@ -27,6 +30,7 @@ export class CompanionServer {
 
   private readonly sockets = new Set<WebSocket>();
   private readonly authenticationTimers = new Map<WebSocket, NodeJS.Timeout>();
+  private readonly processedCommandIds = new Set<string>();
   private controller?: WebSocket;
   private stopping = false;
 
@@ -138,47 +142,82 @@ export class CompanionServer {
         return;
       }
 
-      if (authenticated) {
-        this.sendProtocolError(socket, "unknown_type", "No post-pairing commands are implemented yet.");
-        return;
-      }
-
       const parsed = parseClientMessage(data.toString("utf8"));
       if (!parsed.ok) {
         this.sendProtocolError(socket, parsed.error.code, parsed.error.message);
-        const closeCode =
-          parsed.error.code === "unsupported_version"
-            ? CLOSE_CODES.unsupportedVersion
-            : CLOSE_CODES.authenticationFailed;
-        socket.close(closeCode, parsed.error.message.slice(0, 123));
+        if (!authenticated || parsed.error.code === "unsupported_version") {
+          const closeCode =
+            parsed.error.code === "unsupported_version"
+              ? CLOSE_CODES.unsupportedVersion
+              : CLOSE_CODES.authenticationFailed;
+          socket.close(closeCode, parsed.error.message.slice(0, 123));
+        }
         return;
       }
 
-      if (!tokensMatch(this.options.token, parsed.message.payload.token)) {
-        this.sendProtocolError(socket, "authentication_failed", "Pairing token was rejected.");
-        socket.close(CLOSE_CODES.authenticationFailed, "Pairing token was rejected.");
+      if (!authenticated) {
+        if (parsed.message.type !== "pair.request") {
+          const message = "pair.request must be the first protocol message.";
+          this.sendProtocolError(socket, "authentication_required", message);
+          socket.close(CLOSE_CODES.authenticationFailed, message);
+          return;
+        }
+
+        if (!tokensMatch(this.options.token, parsed.message.payload.token)) {
+          this.sendProtocolError(socket, "authentication_failed", "Pairing token was rejected.");
+          socket.close(CLOSE_CODES.authenticationFailed, "Pairing token was rejected.");
+          return;
+        }
+
+        if (this.isControllerConnected()) {
+          socket.close(CLOSE_CODES.controllerAlreadyConnected, "A controller is already connected.");
+          return;
+        }
+
+        clearTimeout(authenticationTimer);
+        this.authenticationTimers.delete(socket);
+        authenticated = true;
+        this.controller = socket;
+        this.processedCommandIds.clear();
+
+        this.send(
+          socket,
+          createEnvelope("pair.accepted", {
+            sessionId: this.options.sessionId,
+            protocolVersion: PROTOCOL_VERSION,
+          }),
+        );
+        this.send(socket, createEnvelope("session.snapshot", this.options.createSnapshot()));
+        this.options.onControllerConnected();
         return;
       }
 
-      if (this.isControllerConnected()) {
-        socket.close(CLOSE_CODES.controllerAlreadyConnected, "A controller is already connected.");
+      if (parsed.message.type === "pair.request") {
+        this.sendProtocolError(socket, "unknown_type", "The controller is already paired.");
         return;
       }
 
-      clearTimeout(authenticationTimer);
-      this.authenticationTimers.delete(socket);
-      authenticated = true;
-      this.controller = socket;
+      if (this.processedCommandIds.has(parsed.message.id)) {
+        this.sendCommandAck(socket, parsed.message, {
+          commandType: parsed.message.type,
+          status: "rejected",
+          message: "A command with this id was already handled.",
+        });
+        return;
+      }
+      this.rememberCommandId(parsed.message.id);
 
-      this.send(
-        socket,
-        createEnvelope("pair.accepted", {
-          sessionId: this.options.sessionId,
-          protocolVersion: PROTOCOL_VERSION,
-        }),
-      );
-      this.send(socket, createEnvelope("session.snapshot", this.options.createSnapshot()));
-      this.options.onControllerConnected();
+      let acknowledgement: CommandAckPayload;
+      try {
+        acknowledgement = this.options.onCommand(parsed.message);
+      } catch {
+        acknowledgement = {
+          commandType: parsed.message.type,
+          status: "rejected",
+          message: "Pi could not apply this command.",
+        };
+      }
+      this.sendCommandAck(socket, parsed.message, acknowledgement);
     });
 
     socket.on("close", () => {
@@ -189,9 +228,25 @@ export class CompanionServer {
 
       if (this.controller === socket) {
         this.controller = undefined;
+        this.processedCommandIds.clear();
         if (!this.stopping) this.options.onControllerDisconnected();
       }
     });
+  }
+
+  private sendCommandAck(
+    socket: WebSocket,
+    command: InteractionCommand,
+    payload: CommandAckPayload,
+  ): void {
+    this.send(socket, createEnvelope("command.ack", payload, command.id));
+  }
+
+  private rememberCommandId(id: string): void {
+    this.processedCommandIds.add(id);
+    if (this.processedCommandIds.size <= 256) return;
+    const oldest = this.processedCommandIds.values().next().value;
+    if (oldest) this.processedCommandIds.delete(oldest);
   }
 
   private sendProtocolError(socket: WebSocket, code: string, message: string): void {

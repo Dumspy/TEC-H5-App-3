@@ -2,9 +2,15 @@ import { createContext, useCallback, useContext, useEffect, useReducer, useRef }
 
 import type { PairingDetails } from '@/src/features/pairing/pairing-payload';
 import {
+  createAbortCommand,
+  createCommentCommand,
   createPairRequest,
   parseServerMessage,
+  type CommandAckPayload,
+  type CommentDeliveryMode,
+  type InteractionCommandType,
   type MessageDeltaPayload,
+  type WireEnvelope,
 } from '@/src/protocol/protocol';
 import {
   sessionReducer,
@@ -29,6 +35,15 @@ export interface ConnectionState {
 interface ConnectionContextValue extends ConnectionState {
   connect: (pairing: PairingDetails) => void;
   disconnect: () => void;
+  sendComment: (text: string, mode: CommentDeliveryMode) => Promise<CommandAckPayload>;
+  abortRun: () => Promise<CommandAckPayload>;
+}
+
+interface PendingCommand {
+  commandType: InteractionCommandType;
+  resolve: (acknowledgement: CommandAckPayload) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 type Action =
@@ -40,6 +55,7 @@ type Action =
   | { type: 'reset' };
 
 const STREAM_BUFFER_MS = 50;
+const COMMAND_ACK_TIMEOUT_MS = 10_000;
 const initialState: ConnectionState = { status: 'unpaired' };
 const ConnectionContext = createContext<ConnectionContextValue | undefined>(undefined);
 
@@ -49,6 +65,7 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
   const generationRef = useRef(0);
   const pendingDeltasRef = useRef(new Map<string, MessageDeltaPayload>());
   const deltaTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pendingCommandsRef = useRef(new Map<string, PendingCommand>());
 
   const flushPendingDeltas = useCallback(() => {
     if (deltaTimerRef.current) clearTimeout(deltaTimerRef.current);
@@ -65,6 +82,64 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
     deltaTimerRef.current = undefined;
     pendingDeltasRef.current.clear();
   }, []);
+
+  const clearPendingCommands = useCallback((message: string) => {
+    for (const pending of pendingCommandsRef.current.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error(message));
+    }
+    pendingCommandsRef.current.clear();
+  }, []);
+
+  const sendInteractionCommand = useCallback(
+    (
+      command: WireEnvelope<InteractionCommandType, unknown>,
+    ): Promise<CommandAckPayload> => {
+      const socket = socketRef.current;
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        return Promise.reject(new Error('Pi Companion is not connected.'));
+      }
+
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pendingCommandsRef.current.delete(command.id);
+          reject(new Error('Pi did not acknowledge the command.'));
+        }, COMMAND_ACK_TIMEOUT_MS);
+
+        pendingCommandsRef.current.set(command.id, {
+          commandType: command.type,
+          resolve,
+          reject,
+          timer,
+        });
+
+        try {
+          socket.send(JSON.stringify(command));
+        } catch (error) {
+          clearTimeout(timer);
+          pendingCommandsRef.current.delete(command.id);
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      });
+    },
+    [],
+  );
+
+  const sendComment = useCallback(
+    (text: string, mode: CommentDeliveryMode) => {
+      try {
+        return sendInteractionCommand(createCommentCommand(text, mode));
+      } catch (error) {
+        return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    },
+    [sendInteractionCommand],
+  );
+
+  const abortRun = useCallback(
+    () => sendInteractionCommand(createAbortCommand()),
+    [sendInteractionCommand],
+  );
 
   const queueDelta = useCallback(
     (delta: MessageDeltaPayload) => {
@@ -86,6 +161,7 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
       generationRef.current += 1;
       const generation = generationRef.current;
       clearPendingDeltas();
+      clearPendingCommands('Starting a new pairing connection.');
       socketRef.current?.close(1000, 'Starting a new pairing connection.');
       dispatch({ type: 'connect', pairing });
 
@@ -117,7 +193,19 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
           if (message.type === 'protocol.error') throw new Error(message.payload.message);
           if (!authenticated) throw new Error('The host sent session data before authentication.');
 
-          if (message.type === 'session.snapshot') {
+          if (message.type === 'command.ack') {
+            const pending = pendingCommandsRef.current.get(message.id);
+            if (!pending) return;
+            clearTimeout(pending.timer);
+            pendingCommandsRef.current.delete(message.id);
+            if (pending.commandType !== message.payload.commandType) {
+              const error = new Error('The host acknowledged a different command type.');
+              pending.reject(error);
+              throw error;
+            }
+            if (message.payload.status === 'accepted') pending.resolve(message.payload);
+            else pending.reject(new Error(message.payload.message ?? 'Pi rejected the command.'));
+          } else if (message.type === 'session.snapshot') {
             if (message.payload.session.id !== pairing.sessionId) {
               throw new Error('The host snapshot belongs to a different Pi session.');
             }
@@ -154,6 +242,7 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
         } catch (error) {
           reportedError = error instanceof Error ? error.message : String(error);
           clearPendingDeltas();
+          clearPendingCommands(reportedError);
           dispatch({ type: 'disconnected', error: reportedError });
           socket.close(1002, 'Invalid protocol message.');
         }
@@ -168,31 +257,34 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
         socketRef.current = undefined;
         flushPendingDeltas();
         const reason = reportedError ?? closeReason(event.code, event.reason);
+        clearPendingCommands(reason);
         dispatch({ type: 'disconnected', error: reason });
       };
     },
-    [clearPendingDeltas, flushPendingDeltas, queueDelta],
+    [clearPendingCommands, clearPendingDeltas, flushPendingDeltas, queueDelta],
   );
 
   const disconnect = useCallback(() => {
     generationRef.current += 1;
     clearPendingDeltas();
+    clearPendingCommands('Unpaired from Pi Companion.');
     socketRef.current?.close(1000, 'Unpaired from the app.');
     socketRef.current = undefined;
     dispatch({ type: 'reset' });
-  }, [clearPendingDeltas]);
+  }, [clearPendingCommands, clearPendingDeltas]);
 
   useEffect(
     () => () => {
       generationRef.current += 1;
       clearPendingDeltas();
+      clearPendingCommands('Pi Companion closed.');
       socketRef.current?.close(1000, 'App closed.');
     },
-    [clearPendingDeltas],
+    [clearPendingCommands, clearPendingDeltas],
   );
 
   return (
-    <ConnectionContext.Provider value={{ ...state, connect, disconnect }}>
+    <ConnectionContext.Provider value={{ ...state, connect, disconnect, sendComment, abortRun }}>
       {children}
     </ConnectionContext.Provider>
   );
