@@ -1,6 +1,6 @@
 # Slice 6 iOS device validation
 
-Status: Awaiting physical iPhone results
+Status: Deferred; awaiting physical iPhone results
 
 This checklist validates Pi Companion's direct `ws://` transport on a development build. Expo Go is not sufficient for the final native check because it does not use Pi Companion's generated `Info.plist`.
 

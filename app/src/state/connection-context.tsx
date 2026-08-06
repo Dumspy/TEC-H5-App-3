@@ -36,7 +36,7 @@ export type ConnectionStatus =
   | 'reconnecting'
   | 'disconnected';
 
-export interface ConnectionState {
+interface ConnectionState {
   status: ConnectionStatus;
   pairing?: PairingDetails;
   session?: SessionControllerState;

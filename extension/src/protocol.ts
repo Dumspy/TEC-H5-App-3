@@ -35,18 +35,18 @@ export interface WireEnvelope<TType extends string = string, TPayload = unknown>
   payload: TPayload;
 }
 
-export type PairRequest = WireEnvelope<"pair.request", { token: string }>;
-export type PingRequest = WireEnvelope<"ping", Record<string, never>>;
+type PairRequest = WireEnvelope<"pair.request", { token: string }>;
+type PingRequest = WireEnvelope<"ping", Record<string, never>>;
 export type CommentDeliveryMode = "auto" | "steer" | "followUp";
-export type CommentSendCommand = WireEnvelope<
+type CommentSendCommand = WireEnvelope<
   "comment.send",
   { text: string; mode: CommentDeliveryMode }
 >;
-export type RunAbortCommand = WireEnvelope<"run.abort", Record<string, never>>;
+type RunAbortCommand = WireEnvelope<"run.abort", Record<string, never>>;
 export type DialogValue = string | boolean;
-export type DialogKind = "select" | "confirm" | "input" | "editor";
+type DialogKind = "select" | "confirm" | "input" | "editor";
 
-export interface DialogOption {
+interface DialogOption {
   label: string;
   value: DialogValue;
 }
@@ -61,17 +61,13 @@ export interface DialogOpenedPayload {
   placeholder?: string;
 }
 
-export interface DialogResolvedPayload {
-  dialogId: string;
-}
-
 export type DialogRespondCommand = WireEnvelope<
   "dialog.respond",
   { dialogId: string; value: DialogValue }
 >;
 export type PiInteractionCommand = CommentSendCommand | RunAbortCommand;
 export type InteractionCommand = PiInteractionCommand | DialogRespondCommand;
-export type ClientMessage = PairRequest | PingRequest | InteractionCommand;
+type ClientMessage = PairRequest | PingRequest | InteractionCommand;
 
 export type CommandAckPayload = {
   commandType: InteractionCommand["type"];
@@ -79,7 +75,7 @@ export type CommandAckPayload = {
   message?: string;
 };
 
-export interface ProtocolParseError {
+interface ProtocolParseError {
   code: "invalid_message" | "unsupported_version" | "unknown_type";
   message: string;
 }
@@ -187,7 +183,7 @@ export function parseClientMessage(text: string): ProtocolParseResult {
   };
 }
 
-export function isPairingToken(value: unknown): value is string {
+function isPairingToken(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
 }
 

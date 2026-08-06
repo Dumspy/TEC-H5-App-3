@@ -7,8 +7,8 @@ import type {
 
 import { truncateUtf8 } from "./live-session.js";
 
-export const MAX_TOOL_NAME_BYTES = 64;
-export const MAX_TOOL_TITLE_BYTES = 80;
+const MAX_TOOL_NAME_BYTES = 64;
+const MAX_TOOL_TITLE_BYTES = 80;
 export const MAX_TOOL_SUMMARY_BYTES = 256;
 export const MAX_TOOL_DETAIL_BYTES = 4 * 1024;
 
@@ -23,11 +23,11 @@ export interface ProjectedToolPayload {
   status: ToolStatus;
 }
 
-export interface ToolStartedPayload extends Omit<ProjectedToolPayload, "status"> {
+interface ToolStartedPayload extends Omit<ProjectedToolPayload, "status"> {
   status: "running";
 }
 
-export interface ToolCompletedPayload extends Omit<ProjectedToolPayload, "status"> {
+interface ToolCompletedPayload extends Omit<ProjectedToolPayload, "status"> {
   status: "succeeded" | "failed";
 }
 

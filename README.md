@@ -11,7 +11,7 @@ Target versions:
 
 ## Current status
 
-Delivery slices 1 through 5—the pairing spike, read-only live controller, compact tool projection, interaction commands, and permission dialogs—are implemented.
+Delivery slices 1 through 6 are implemented in software: pairing, the read-only controller, compact tool projection, interaction commands, permission dialogs, and connection hardening. The iOS LAN/ATS spike and physical-device matrix remain intentionally deferred.
 
 ### Pi extension
 
@@ -61,7 +61,7 @@ The app in `app/` provides:
 
 ### Protocol
 
-The canonical wire contract through delivery slice 5 is documented in [`docs/protocol-v1.md`](docs/protocol-v1.md). The higher-level accepted design and architecture decisions are in [`docs/design.md`](docs/design.md) and [`docs/adr/`](docs/adr/).
+The canonical wire contract through delivery slice 6 is documented in [`docs/protocol-v1.md`](docs/protocol-v1.md). The higher-level accepted design and architecture decisions are in [`docs/design.md`](docs/design.md) and [`docs/adr/`](docs/adr/).
 
 ## Run Pi Companion
 
@@ -107,18 +107,18 @@ Raw LAN connections use plaintext `ws://`. Transmitted absolute paths can reveal
 
 ## Validation
 
-The current slice passes:
+The current implementation passes:
 
 ```sh
 cd app
 pnpm typecheck
 pnpm lint
 pnpm test
-npx expo-doctor
+pnpm dlx expo-doctor
 ```
 
 - App typecheck and lint
-- 16 app pairing, protocol, Markdown-policy, snapshot/streaming/dialog reducer, and tool-card expansion-state tests
+- 21 app pairing, protocol, Markdown-policy, reconnect-policy, snapshot/streaming/dialog reducer, and tool-card expansion-state tests
 - Expo Doctor: 18/18 checks
 - iOS Expo bundle export
 
@@ -129,11 +129,11 @@ pnpm test
 ```
 
 - Extension typecheck
-- 28 extension protocol, pairing, live projection, tool-redaction, permission-dialog bridge, interaction, and authenticated-server tests
+- 34 extension protocol, pairing, live projection, tool-redaction, permission-dialog bridge, interaction, authenticated-server, heartbeat, and resource-limit tests
 
-## Remaining device spike
+## Deferred device validation
 
-A physical iOS device still needs to validate:
+The deferred physical-iOS work will validate:
 
 - direct LAN connectivity;
 - Tailscale connectivity;

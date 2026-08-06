@@ -10,9 +10,9 @@ import type {
   ToolStatus,
 } from '@/src/protocol/protocol';
 
-export type ConversationMessageStatus = 'streaming' | 'completed' | 'aborted' | 'failed';
+type ConversationMessageStatus = 'streaming' | 'completed' | 'aborted' | 'failed';
 
-export interface ConversationMessage {
+interface ConversationMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
@@ -29,7 +29,7 @@ export interface ConversationTool {
   status: ToolStatus;
 }
 
-export type ConversationItem =
+type ConversationItem =
   | { kind: 'message'; message: ConversationMessage }
   | { kind: 'tool'; tool: ConversationTool };
 
@@ -52,7 +52,7 @@ export type SessionAction =
   | { type: 'dialog.opened'; payload: DialogOpenedPayload }
   | { type: 'dialog.resolved'; dialogId: string };
 
-export function createSessionState(snapshot: SessionSnapshotPayload): SessionControllerState {
+function createSessionState(snapshot: SessionSnapshotPayload): SessionControllerState {
   return {
     session: snapshot.session,
     runState: snapshot.runState,

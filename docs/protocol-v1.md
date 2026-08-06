@@ -1,10 +1,10 @@
 # Pi Companion protocol v1
 
-Status: Delivery slice 6 hardening in progress
+Status: Implemented; physical iOS validation deferred
 
 Transport: UTF-8 JSON messages over one authenticated WebSocket
 
-This document is the canonical wire contract through the implemented portion of delivery slice 6. Because the MVP is unreleased, slices 3 through 6 revise protocol v1 in lockstep across the extension and app; a protocol v2 is not required. Slice 3 added optional bounded tool detail and ordered historical tool cards in snapshots. Slice 4 added the explicitly allowlisted comment and abort commands plus correlated acknowledgements. Slice 5 added the generic permission-dialog projection and response command while leaving the existing permission extension as the sole decision authority. Slice 6 adds authenticated heartbeat messages while retaining the versioned envelope and authentication ordering.
+This document is the canonical wire contract through delivery slice 6. Because the MVP is unreleased, slices 3 through 6 revised protocol v1 in lockstep across the extension and app; a protocol v2 was not required. Slice 3 added optional bounded tool detail and ordered historical tool cards in snapshots. Slice 4 added the explicitly allowlisted comment and abort commands plus correlated acknowledgements. Slice 5 added the generic permission-dialog projection and response command while leaving the existing permission extension as the sole decision authority. Slice 6 added authenticated heartbeat messages while retaining the versioned envelope and authentication ordering.
 
 ## Pairing payload
 

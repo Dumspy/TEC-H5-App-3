@@ -1,16 +1,16 @@
 export const PROTOCOL_VERSION = 1 as const;
-export const MAX_MESSAGE_TEXT_LENGTH = 65_536;
+const MAX_MESSAGE_TEXT_LENGTH = 65_536;
 export const MAX_COMMENT_TEXT_BYTES = 8 * 1024;
-export const MAX_DIALOG_ID_BYTES = 128;
-export const MAX_DIALOG_TITLE_BYTES = 16 * 1024;
-export const MAX_DIALOG_MESSAGE_BYTES = 8 * 1024;
-export const MAX_DIALOG_INPUT_BYTES = 8 * 1024;
-export const MAX_DIALOG_OPTION_BYTES = 1024;
-export const MAX_DIALOG_OPTIONS = 32;
-export const MAX_PENDING_DIALOGS = 32;
-export const MAX_TOOL_NAME_LENGTH = 64;
-export const MAX_TOOL_TITLE_LENGTH = 80;
-export const MAX_TOOL_SUMMARY_LENGTH = 256;
+const MAX_DIALOG_ID_BYTES = 128;
+const MAX_DIALOG_TITLE_BYTES = 16 * 1024;
+const MAX_DIALOG_MESSAGE_BYTES = 8 * 1024;
+const MAX_DIALOG_INPUT_BYTES = 8 * 1024;
+const MAX_DIALOG_OPTION_BYTES = 1024;
+const MAX_DIALOG_OPTIONS = 32;
+const MAX_PENDING_DIALOGS = 32;
+const MAX_TOOL_NAME_LENGTH = 64;
+const MAX_TOOL_TITLE_LENGTH = 80;
+const MAX_TOOL_SUMMARY_LENGTH = 256;
 export const MAX_TOOL_DETAIL_LENGTH = 4 * 1024;
 
 export interface WireEnvelope<TType extends string = string, TPayload = unknown> {
@@ -22,27 +22,27 @@ export interface WireEnvelope<TType extends string = string, TPayload = unknown>
 }
 
 export type RunState = 'idle' | 'running' | 'waiting-for-input';
-export type MessageCompletionStatus = 'completed' | 'aborted' | 'failed';
+type MessageCompletionStatus = 'completed' | 'aborted' | 'failed';
 export type CommentDeliveryMode = 'auto' | 'steer' | 'followUp';
 export type InteractionCommandType = 'comment.send' | 'run.abort' | 'dialog.respond';
 export type DialogValue = string | boolean;
-export type DialogKind = 'select' | 'confirm' | 'input' | 'editor';
+type DialogKind = 'select' | 'confirm' | 'input' | 'editor';
 
-export interface PairAcceptedPayload {
+interface PairAcceptedPayload {
   sessionId: string;
   protocolVersion: typeof PROTOCOL_VERSION;
 }
 
-export type PongPayload = Record<string, never>;
+type PongPayload = Record<string, never>;
 
-export interface SnapshotMessage {
+interface SnapshotMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   timestamp: number;
 }
 
-export type SnapshotItem =
+type SnapshotItem =
   | { kind: 'message'; message: SnapshotMessage }
   | { kind: 'tool'; tool: ToolSnapshotPayload };
 
@@ -58,7 +58,7 @@ export interface SessionSnapshotPayload {
   truncated: boolean;
 }
 
-export interface SessionStatePayload {
+interface SessionStatePayload {
   runState: RunState;
 }
 
@@ -80,7 +80,7 @@ export interface MessageCompletedPayload {
 
 export type ToolStatus = 'running' | 'succeeded' | 'failed';
 
-export interface ToolSnapshotPayload {
+interface ToolSnapshotPayload {
   toolCallId: string;
   name: string;
   title: string;
@@ -97,7 +97,7 @@ export interface ToolCompletedPayload extends Omit<ToolSnapshotPayload, 'status'
   status: 'succeeded' | 'failed';
 }
 
-export interface DialogOption {
+interface DialogOption {
   label: string;
   value: DialogValue;
 }
@@ -112,7 +112,7 @@ export interface DialogOpenedPayload {
   placeholder?: string;
 }
 
-export interface DialogResolvedPayload {
+interface DialogResolvedPayload {
   dialogId: string;
 }
 
@@ -122,7 +122,7 @@ export interface CommandAckPayload {
   message?: string;
 }
 
-export interface ProtocolErrorPayload {
+interface ProtocolErrorPayload {
   code: string;
   message: string;
   supportedVersion: number;

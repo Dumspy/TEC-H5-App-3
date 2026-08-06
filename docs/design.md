@@ -41,23 +41,9 @@ The first version should let one user:
 - Remote `/new`, `/resume`, `/model`, `/settings`, or `/tree` support.
 - A hosted public-internet relay or direct exposure to the public internet. Reachable LAN and user-managed Tailscale connections are supported.
 
-## 4. What currently exists
+## 4. Initial repository state (historical)
 
-### `app/`
-
-- A standard `create-expo-app` starter using Expo SDK `~54.0.35`.
-- React Native `0.81.5`, React `19.1`, Expo Router `~6.0.24`, TypeScript strict mode, and pnpm.
-- The default two-tab example UI is still present.
-- `expo-camera`, `expo-build-properties`, and secure persistence are not installed.
-
-### `extension/`
-
-- The directory exists but is empty.
-
-### Repository
-
-- There is no root workspace joining the app and extension.
-- The app currently owns its lockfile and workspace configuration.
+This accepted design began from a standard `create-expo-app` starter and an empty `extension/` directory. The implementation now lives in the two independently managed packages described below; the repository intentionally has no root workspace or shared protocol package.
 
 ## 5. Proposed user flow
 
@@ -453,7 +439,7 @@ Keep modules small, but do not introduce a root monorepo/shared package until pr
 - app background/foreground
 - iOS local-network permission and ATS behavior
 
-## 15. Delivery slices
+## 15. Completed delivery slices
 
 1. **Protocol spike:** extension command, QR, app scanner, authenticated socket, hello/snapshot.
 2. **Read-only controller:** initial conversation plus assistant streaming and run state.
@@ -481,9 +467,9 @@ Each slice should remain runnable and demonstrable.
 13. This unreleased MVP revises protocol v1 in lockstep across host and app to add optional bounded tool `detail` and ordered historical tool cards in snapshots; a protocol v2 is not required.
 14. Pairing or reconnecting restores recent active-branch tool cards in assistant source order. Stored tool results supply status only and never result content.
 
-## 17. Remaining open decisions
+## 17. Deferred open decision
 
-1. What is the narrowest iOS ATS configuration that works for dynamic LAN and Tailscale endpoints? This requires a device spike rather than a paper decision.
+1. What is the narrowest iOS ATS configuration that works for dynamic LAN and Tailscale endpoints? This remains deferred until the physical-device spike; it is not a paper decision.
 
 ## 18. Documentation reviewed
 

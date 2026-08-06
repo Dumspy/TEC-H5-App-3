@@ -12,17 +12,17 @@ import {
   type ToolStatus,
 } from "./tool-projector.js";
 
-export const MAX_SNAPSHOT_ITEMS = 100;
-export const MAX_SNAPSHOT_TEXT_BYTES = 256 * 1024;
+const MAX_SNAPSHOT_ITEMS = 100;
+const MAX_SNAPSHOT_TEXT_BYTES = 256 * 1024;
 
-export interface ProjectedMessage {
+interface ProjectedMessage {
   id: string;
   role: "user" | "assistant";
   text: string;
   timestamp: number;
 }
 
-export type ProjectedSnapshotItem =
+type ProjectedSnapshotItem =
   | { kind: "message"; message: ProjectedMessage }
   | { kind: "tool"; tool: ProjectedToolPayload };
 

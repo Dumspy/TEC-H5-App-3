@@ -136,7 +136,7 @@ export class PermissionDialogBridge {
   }
 }
 
-export function projectDialogRequest(data: unknown): PendingDialog | undefined {
+function projectDialogRequest(data: unknown): PendingDialog | undefined {
   if (!isRecord(data)) return undefined;
   const request = data as InternalDialogRequest;
   if (

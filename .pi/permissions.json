@@ -3,12 +3,12 @@
     "external_directory": {
       "**": "ask",
       "/nix/**": "allow",
-      "**/node_modules/react-native/**": "allow"
+      "**/node_modules/**": "allow"
     },
     "read": {
       "**": "allow",
       "**/node_modules/pi-monorepo/**": "allow",
-      "**/node_modules/react-native/**": "allow"
+      "**/node_modules/**": "allow"
     }
   }
 }

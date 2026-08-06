@@ -9,9 +9,9 @@ import type {
 export const MAX_LIVE_MESSAGE_TEXT_BYTES = 64 * 1024;
 
 export type LiveMessageRole = "user" | "assistant";
-export type MessageCompletionStatus = "completed" | "aborted" | "failed";
+type MessageCompletionStatus = "completed" | "aborted" | "failed";
 
-export interface MessageStartedPayload {
+interface MessageStartedPayload {
   message: {
     id: string;
     role: LiveMessageRole;
@@ -20,13 +20,13 @@ export interface MessageStartedPayload {
   };
 }
 
-export interface MessageDeltaPayload {
+interface MessageDeltaPayload {
   messageId: string;
   delta: string;
   timestamp: number;
 }
 
-export interface MessageCompletedPayload {
+interface MessageCompletedPayload {
   messageId: string;
   text: string;
   status: MessageCompletionStatus;
