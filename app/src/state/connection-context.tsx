@@ -288,68 +288,94 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
           if (message.type === 'protocol.error') throw new Error(message.payload.message);
           if (!authenticated) throw new Error('The host sent session data before authentication.');
 
-          if (message.type === 'pong') {
-            if (message.id !== pendingHeartbeatIdRef.current) return;
-            if (heartbeatTimeoutRef.current) clearTimeout(heartbeatTimeoutRef.current);
-            heartbeatTimeoutRef.current = undefined;
-            pendingHeartbeatIdRef.current = undefined;
-          } else if (message.type === 'command.ack') {
-            const pending = pendingCommandsRef.current.get(message.id);
-            if (!pending) return;
-            clearTimeout(pending.timer);
-            pendingCommandsRef.current.delete(message.id);
-            if (pending.commandType !== message.payload.commandType) {
-              const error = new Error('The host acknowledged a different command type.');
-              pending.reject(error);
-              throw error;
+          switch (message.type) {
+            case 'pong':
+              if (message.id !== pendingHeartbeatIdRef.current) return;
+              if (heartbeatTimeoutRef.current) clearTimeout(heartbeatTimeoutRef.current);
+              heartbeatTimeoutRef.current = undefined;
+              pendingHeartbeatIdRef.current = undefined;
+              break;
+
+            case 'command.ack': {
+              const pending = pendingCommandsRef.current.get(message.id);
+              if (!pending) return;
+              clearTimeout(pending.timer);
+              pendingCommandsRef.current.delete(message.id);
+              if (pending.commandType !== message.payload.commandType) {
+                const error = new Error('The host acknowledged a different command type.');
+                pending.reject(error);
+                throw error;
+              }
+              if (message.payload.status === 'accepted') {
+                pending.resolve(message.payload);
+              } else {
+                pending.reject(new Error(message.payload.message ?? 'Pi rejected the command.'));
+              }
+              break;
             }
-            if (message.payload.status === 'accepted') pending.resolve(message.payload);
-            else pending.reject(new Error(message.payload.message ?? 'Pi rejected the command.'));
-          } else if (message.type === 'session.snapshot') {
-            if (message.payload.session.id !== pairing.sessionId) {
-              throw new Error('The host snapshot belongs to a different Pi session.');
-            }
-            clearPendingDeltas();
-            dispatch({ type: 'session', action: { type: 'snapshot', snapshot: message.payload } });
-            dispatch({ type: 'pair.accepted' });
-          } else if (message.type === 'session.state') {
-            dispatch({
-              type: 'session',
-              action: { type: 'session.state', runState: message.payload.runState },
-            });
-          } else if (message.type === 'message.started') {
-            dispatch({ type: 'session', action: { type: 'message.started', payload: message.payload } });
-          } else if (message.type === 'message.delta') {
-            queueDelta(message.payload);
-          } else if (message.type === 'message.completed') {
-            flushPendingDeltas();
-            dispatch({
-              type: 'session',
-              action: { type: 'message.completed', payload: message.payload },
-            });
-          } else if (message.type === 'tool.started') {
-            flushPendingDeltas();
-            dispatch({
-              type: 'session',
-              action: { type: 'tool.started', payload: message.payload },
-            });
-          } else if (message.type === 'tool.completed') {
-            flushPendingDeltas();
-            dispatch({
-              type: 'session',
-              action: { type: 'tool.completed', payload: message.payload },
-            });
-          } else if (message.type === 'dialog.opened') {
-            flushPendingDeltas();
-            dispatch({
-              type: 'session',
-              action: { type: 'dialog.opened', payload: message.payload },
-            });
-          } else if (message.type === 'dialog.resolved') {
-            dispatch({
-              type: 'session',
-              action: { type: 'dialog.resolved', dialogId: message.payload.dialogId },
-            });
+
+            case 'session.snapshot':
+              if (message.payload.session.id !== pairing.sessionId) {
+                throw new Error('The host snapshot belongs to a different Pi session.');
+              }
+              clearPendingDeltas();
+              dispatch({ type: 'session', action: { type: 'snapshot', snapshot: message.payload } });
+              dispatch({ type: 'pair.accepted' });
+              break;
+
+            case 'session.state':
+              dispatch({
+                type: 'session',
+                action: { type: 'session.state', runState: message.payload.runState },
+              });
+              break;
+
+            case 'message.started':
+              dispatch({ type: 'session', action: { type: 'message.started', payload: message.payload } });
+              break;
+
+            case 'message.delta':
+              queueDelta(message.payload);
+              break;
+
+            case 'message.completed':
+              flushPendingDeltas();
+              dispatch({
+                type: 'session',
+                action: { type: 'message.completed', payload: message.payload },
+              });
+              break;
+
+            case 'tool.started':
+              flushPendingDeltas();
+              dispatch({
+                type: 'session',
+                action: { type: 'tool.started', payload: message.payload },
+              });
+              break;
+
+            case 'tool.completed':
+              flushPendingDeltas();
+              dispatch({
+                type: 'session',
+                action: { type: 'tool.completed', payload: message.payload },
+              });
+              break;
+
+            case 'dialog.opened':
+              flushPendingDeltas();
+              dispatch({
+                type: 'session',
+                action: { type: 'dialog.opened', payload: message.payload },
+              });
+              break;
+
+            case 'dialog.resolved':
+              dispatch({
+                type: 'session',
+                action: { type: 'dialog.resolved', dialogId: message.payload.dialogId },
+              });
+              break;
           }
         } catch (error) {
           reportedError = error instanceof Error ? error.message : String(error);
