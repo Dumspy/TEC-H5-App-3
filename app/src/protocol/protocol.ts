@@ -199,121 +199,111 @@ export function parseServerMessage(raw: string): ServerMessage {
     throw new Error('The host sent an invalid protocol envelope.');
   }
 
-  if (value.type === 'pair.accepted') {
-    if (
-      !isRecord(value.payload) ||
-      !isLimitedString(value.payload.sessionId, 128) ||
-      value.payload.protocolVersion !== PROTOCOL_VERSION
-    ) {
-      throw new Error('The host sent an invalid pairing acknowledgement.');
-    }
-    return value as unknown as ServerMessage;
-  }
+  switch (value.type) {
+    case 'pair.accepted':
+      if (
+        !isRecord(value.payload) ||
+        !isLimitedString(value.payload.sessionId, 128) ||
+        value.payload.protocolVersion !== PROTOCOL_VERSION
+      ) {
+        throw new Error('The host sent an invalid pairing acknowledgement.');
+      }
+      return value as unknown as ServerMessage;
 
-  if (value.type === 'pong') {
-    if (!hasExactFields(value.payload, [])) {
-      throw new Error('The host sent an invalid heartbeat response.');
-    }
-    return value as unknown as ServerMessage;
-  }
+    case 'pong':
+      if (!hasExactFields(value.payload, [])) {
+        throw new Error('The host sent an invalid heartbeat response.');
+      }
+      return value as unknown as ServerMessage;
 
-  if (value.type === 'session.snapshot') {
-    if (!isSessionSnapshot(value.payload)) {
-      throw new Error('The host sent an invalid session snapshot.');
-    }
-    return value as unknown as ServerMessage;
-  }
+    case 'session.snapshot':
+      if (!isSessionSnapshot(value.payload)) {
+        throw new Error('The host sent an invalid session snapshot.');
+      }
+      return value as unknown as ServerMessage;
 
-  if (value.type === 'session.state') {
-    if (!isRecord(value.payload) || !isRunState(value.payload.runState)) {
-      throw new Error('The host sent an invalid session state.');
-    }
-    return value as unknown as ServerMessage;
-  }
+    case 'session.state':
+      if (!isRecord(value.payload) || !isRunState(value.payload.runState)) {
+        throw new Error('The host sent an invalid session state.');
+      }
+      return value as unknown as ServerMessage;
 
-  if (value.type === 'message.started') {
-    if (!isRecord(value.payload) || !isSnapshotMessage(value.payload.message, true)) {
-      throw new Error('The host sent an invalid message start.');
-    }
-    return value as unknown as ServerMessage;
-  }
+    case 'message.started':
+      if (!isRecord(value.payload) || !isSnapshotMessage(value.payload.message, true)) {
+        throw new Error('The host sent an invalid message start.');
+      }
+      return value as unknown as ServerMessage;
 
-  if (value.type === 'message.delta') {
-    if (
-      !isRecord(value.payload) ||
-      !isLimitedString(value.payload.messageId, 128) ||
-      !isText(value.payload.delta, false) ||
-      typeof value.payload.timestamp !== 'number' ||
-      !Number.isFinite(value.payload.timestamp)
-    ) {
-      throw new Error('The host sent an invalid message delta.');
-    }
-    return value as unknown as ServerMessage;
-  }
+    case 'message.delta':
+      if (
+        !isRecord(value.payload) ||
+        !isLimitedString(value.payload.messageId, 128) ||
+        !isText(value.payload.delta, false) ||
+        typeof value.payload.timestamp !== 'number' ||
+        !Number.isFinite(value.payload.timestamp)
+      ) {
+        throw new Error('The host sent an invalid message delta.');
+      }
+      return value as unknown as ServerMessage;
 
-  if (value.type === 'message.completed') {
-    if (
-      !isRecord(value.payload) ||
-      !isLimitedString(value.payload.messageId, 128) ||
-      !isText(value.payload.text, true) ||
-      !isCompletionStatus(value.payload.status)
-    ) {
-      throw new Error('The host sent an invalid message completion.');
-    }
-    return value as unknown as ServerMessage;
-  }
+    case 'message.completed':
+      if (
+        !isRecord(value.payload) ||
+        !isLimitedString(value.payload.messageId, 128) ||
+        !isText(value.payload.text, true) ||
+        !isCompletionStatus(value.payload.status)
+      ) {
+        throw new Error('The host sent an invalid message completion.');
+      }
+      return value as unknown as ServerMessage;
 
-  if (value.type === 'tool.started') {
-    if (!isToolPayload(value.payload) || value.payload.status !== 'running') {
-      throw new Error('The host sent an invalid tool start.');
-    }
-    return value as unknown as ServerMessage;
-  }
+    case 'tool.started':
+      if (!isToolPayload(value.payload) || value.payload.status !== 'running') {
+        throw new Error('The host sent an invalid tool start.');
+      }
+      return value as unknown as ServerMessage;
 
-  if (value.type === 'tool.completed') {
-    if (!isToolPayload(value.payload) || value.payload.status === 'running') {
-      throw new Error('The host sent an invalid tool completion.');
-    }
-    return value as unknown as ServerMessage;
-  }
+    case 'tool.completed':
+      if (!isToolPayload(value.payload) || value.payload.status === 'running') {
+        throw new Error('The host sent an invalid tool completion.');
+      }
+      return value as unknown as ServerMessage;
 
-  if (value.type === 'dialog.opened') {
-    if (!isDialogOpened(value.payload)) {
-      throw new Error('The host sent an invalid dialog request.');
-    }
-    return value as unknown as ServerMessage;
-  }
+    case 'dialog.opened':
+      if (!isDialogOpened(value.payload)) {
+        throw new Error('The host sent an invalid dialog request.');
+      }
+      return value as unknown as ServerMessage;
 
-  if (value.type === 'dialog.resolved') {
-    if (
-      !hasExactFields(value.payload, ['dialogId']) ||
-      !isLimitedUtf8String(value.payload.dialogId, MAX_DIALOG_ID_BYTES, false)
-    ) {
-      throw new Error('The host sent an invalid dialog resolution.');
-    }
-    return value as unknown as ServerMessage;
-  }
+    case 'dialog.resolved':
+      if (
+        !hasExactFields(value.payload, ['dialogId']) ||
+        !isLimitedUtf8String(value.payload.dialogId, MAX_DIALOG_ID_BYTES, false)
+      ) {
+        throw new Error('The host sent an invalid dialog resolution.');
+      }
+      return value as unknown as ServerMessage;
 
-  if (value.type === 'command.ack') {
-    if (!isCommandAck(value.payload)) {
-      throw new Error('The host sent an invalid command acknowledgement.');
-    }
-    return value as unknown as ServerMessage;
-  }
+    case 'command.ack':
+      if (!isCommandAck(value.payload)) {
+        throw new Error('The host sent an invalid command acknowledgement.');
+      }
+      return value as unknown as ServerMessage;
 
-  if (value.type === 'protocol.error') {
-    if (
-      !isRecord(value.payload) ||
-      !isLimitedString(value.payload.code, 128) ||
-      !isLimitedString(value.payload.message, 512) ||
-      typeof value.payload.supportedVersion !== 'number'
-    ) {
-      throw new Error('The host sent an invalid protocol error.');
-    }
-    return value as unknown as ServerMessage;
-  }
+    case 'protocol.error':
+      if (
+        !isRecord(value.payload) ||
+        !isLimitedString(value.payload.code, 128) ||
+        !isLimitedString(value.payload.message, 512) ||
+        typeof value.payload.supportedVersion !== 'number'
+      ) {
+        throw new Error('The host sent an invalid protocol error.');
+      }
+      return value as unknown as ServerMessage;
 
-  throw new Error(`The host sent an unsupported message type: ${String(value.type)}.`);
+    default:
+      throw new Error(`The host sent an unsupported message type: ${String(value.type)}.`);
+  }
 }
 
 function createClientEnvelope<TType extends string, TPayload>(
