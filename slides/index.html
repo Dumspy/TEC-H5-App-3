@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Pi Companion — Project Presentation</title>
+<script>document.documentElement.classList.add('js');</script>
+<style>
+  /* ---------- theme (matches the app's look) ---------- */
+  :root {
+    --ink: #182033;
+    --bg: #f4f6fa;
+    --card: #ffffff;
+    --accent: #116b58;
+    --mint: #7de2c3;
+    --muted: #58647a;
+    --line: #dce1ea;
+    --warn-bg: #fff6e5;
+    --warn-ink: #8b5a17;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ---------- deck ---------- */
+  main.deck { position: relative; width: 100%; height: 100%; overflow: hidden; }
+
+  .slide {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    padding: 6vh 7vw;
+    opacity: 0; pointer-events: none;
+    transform: translateX(2.5%);
+    transition: opacity 0.35s ease, transform 0.35s ease;
+  }
+  .js .slide.active { opacity: 1; pointer-events: auto; transform: none; }
+
+  .slide-inner { width: 100%; max-width: 1080px; }
+
+  /* without JS, show everything as a normal scrolling page */
+  html:not(.js) .slide { position: static; opacity: 1; pointer-events: auto; transform: none; min-height: 100vh; }
+  html:not(.js) .slide + .slide { border-top: 1px solid var(--line); }
+
+  /* ---------- typography ---------- */
+  .kicker {
+    font-size: clamp(0.75rem, 1.2vw, 0.95rem);
+    letter-spacing: 0.16em; text-transform: uppercase;
+    color: var(--accent); font-weight: 700; margin-bottom: 1.2em;
+  }
+  h1 { font-size: clamp(2.6rem, 6.5vw, 5rem); font-weight: 800; line-height: 1.05; letter-spacing: -0.02em; }
+  h2 { font-size: clamp(1.9rem, 4.5vw, 3.2rem); font-weight: 800; line-height: 1.1; letter-spacing: -0.01em; }
+  .lead { font-size: clamp(1.1rem, 2vw, 1.5rem); line-height: 1.5; color: var(--muted); margin-top: 1em; max-width: 40em; }
+  ul.plain { list-style: none; margin-top: 1.6em; display: flex; flex-direction: column; gap: 0.9em; }
+  ul.plain li { font-size: clamp(1.05rem, 1.9vw, 1.35rem); line-height: 1.45; color: var(--muted); padding-left: 1.6em; position: relative; }
+  ul.plain li::before { content: ""; position: absolute; left: 0; top: 0.55em; width: 0.6em; height: 0.6em; border-radius: 50%; background: var(--mint); }
+  strong { color: var(--ink); }
+
+  /* ---------- landing ---------- */
+  .landing { background: var(--ink); color: #f4f6fa; }
+  .landing h1 { color: #ffffff; }
+  .landing .lead { color: #9fb0c9; }
+  .glyph {
+    width: 84px; height: 84px; border-radius: 22px;
+    background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 52px; font-weight: 600; color: var(--mint);
+    margin-bottom: 1.4em;
+  }
+
+  /* ---------- callout / permission box ---------- */
+  .permission {
+    margin-top: 2.4em; padding: 1.6em 1.8em;
+    background: var(--card); border: 1px solid var(--line); border-left: 6px solid var(--accent);
+    border-radius: 16px; max-width: 44em;
+  }
+  .permission .permission-title { font-weight: 800; color: var(--accent); font-size: clamp(0.85rem, 1.3vw, 1rem); text-transform: uppercase; letter-spacing: 0.12em; margin-bottom: 0.6em; }
+  .permission p { font-size: clamp(1rem, 1.8vw, 1.25rem); color: var(--muted); line-height: 1.5; }
+  .permission code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92em; background: #eef2f8; color: var(--ink); padding: 0.1em 0.4em; border-radius: 6px; }
+
+  /* ---------- split (two-side) layout ---------- */
+  .split { display: flex; gap: 2.5em; margin-top: 2em; align-items: stretch; flex-wrap: wrap; }
+  .split-left { flex: 1.4 1 320px; display: flex; flex-direction: column; justify-content: center; }
+  .split-right { flex: 1 1 280px; border-left: 1px solid var(--line); padding-left: 2.5em; display: flex; flex-direction: column; justify-content: center; }
+  .split .permission { margin-top: 0; }
+
+  /* right-column extension list header + featured item */
+  .ext-title { font-size: clamp(0.85rem, 1.3vw, 1rem); letter-spacing: 0.14em; text-transform: uppercase; color: var(--accent); font-weight: 800; margin-bottom: 1.1em; }
+  .split-right ul.plain { margin-top: 0.2em; }
+  ul.plain li.ext-featured { color: var(--ink); font-weight: 700; }
+  ul.plain li.ext-featured strong { color: var(--accent); }
+  ul.plain li.ext-featured::before { background: var(--accent); box-shadow: 0 0 0 4px rgba(17, 107, 88, 0.14); }
+
+  /* ---------- architecture diagram ---------- */
+  .arch { display: flex; align-items: stretch; gap: 1.2em; margin-top: 2.4em; flex-wrap: wrap; }
+  .arch-box {
+    flex: 1 1 260px; background: var(--card); border: 1px solid var(--line); border-radius: 18px;
+    padding: 1.5em 1.6em; box-shadow: 0 6px 24px rgba(24,32,51,0.06);
+  }
+  .arch-box .box-title { font-weight: 800; font-size: clamp(1rem, 1.6vw, 1.2rem); margin-bottom: 0.4em; }
+  .arch-box ul { list-style: none; display: flex; flex-direction: column; gap: 0.35em; }
+  .arch-box li { font-size: clamp(0.85rem, 1.3vw, 1.05rem); color: var(--muted); line-height: 1.4; }
+  .arch-box li b { color: var(--ink); }
+  .arch-arrow { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.4em; padding: 0 0.2em; min-width: 140px; }
+  .arch-arrow .line { width: 100%; height: 2px; background: var(--accent); position: relative; }
+  .arch-arrow .line::after { content: ""; position: absolute; right: 0; top: -4px; border: 5px solid transparent; border-left-color: var(--accent); }
+  .arch-arrow .label { font-size: clamp(0.7rem, 1.1vw, 0.85rem); color: var(--accent); font-weight: 700; text-align: center; line-height: 1.3; }
+  .arch .phone { border-color: var(--mint); }
+  .arch .phone .box-title { color: var(--accent); }
+
+  /* ---------- chrome: progress + counter ---------- */
+  .progress { position: fixed; top: 0; left: 0; height: 4px; background: var(--accent); z-index: 30; transition: width 0.3s ease; }
+  .counter { position: fixed; bottom: 18px; right: 24px; z-index: 30; color: var(--muted); font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+  .nav-arrow { position: fixed; bottom: 12px; z-index: 30; background: none; border: none; cursor: pointer; color: var(--muted); font-size: 26px; padding: 6px 12px; }
+  .nav-arrow:hover { color: var(--accent); }
+  #prev { left: 12px; }
+  #next { right: 12px; }
+  .hint { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 30; color: #a7b1c3; font-size: 0.75rem; letter-spacing: 0.04em; }
+  .js .hint { display: block; }
+
+  @media print {
+    .progress, .counter, .nav-arrow, .hint { display: none !important; }
+    .slide { position: static; opacity: 1; transform: none; page-break-after: always; min-height: 100vh; }
+  }
+</style>
+</head>
+<body>
+
+<main class="deck" id="deck">
+
+  <!-- ============ 1 · LANDING ============ -->
+  <section class="slide landing active">
+    <div class="slide-inner" style="text-align:center;">
+      <div class="glyph" style="margin-left:auto; margin-right:auto;">π</div>
+      <h1>Pi Companion</h1>
+      <p class="lead" style="margin-left:auto; margin-right:auto;">Following your terminal AI from your phone.</p>
+    </div>
+  </section>
+
+  <!-- ============ 2 · WHAT IS PI ============ -->
+  <section class="slide">
+    <div class="slide-inner">
+      <p class="kicker">Context · 60 seconds</p>
+      <h2>What is Pi?</h2>
+      <div class="split">
+        <div class="split-left">
+          <p class="lead">“Pi is a <strong>minimal terminal coding harness</strong>” — an AI coding agent that works in your terminal, designed to be extended with <strong>TypeScript extensions</strong>, skills &amp; prompt templates.</p>
+        </div>
+        <div class="split-right">
+          <div class="ext-title">My custom extensions</div>
+          <ul class="plain">
+            <li class="ext-featured"><strong>Permission system</strong> — gates risky actions</li>
+            <li>Todos — file-based task tracking</li>
+            <li>Context — context usage overlay</li>
+            <li>Answer — interactive Q&amp;A extraction</li>
+            <li>Notify — desktop alerts when Pi is waiting</li>
+            <li>Web tools — webfetch &amp; rendering</li>
+            <li>Git interceptor — guards agent git commands</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 3 · THE IDEA ============ -->
+  <section class="slide">
+    <div class="slide-inner">
+      <p class="kicker">The idea</p>
+      <h2>Your terminal, in your pocket</h2>
+      <p class="lead">Pair your phone with <strong>one active Pi session</strong> — follow it, steer it, from anywhere.</p>
+
+      <div class="arch">
+        <div class="arch-box">
+          <div class="box-title">Pi terminal</div>
+          <ul>
+            <li><b>/companion</b> → WebSocket + QR code</li>
+          </ul>
+        </div>
+        <div class="arch-arrow">
+          <div class="line"></div>
+          <div class="label">WebSocket · LAN / Tailscale</div>
+          <div class="line"></div>
+        </div>
+        <div class="arch-box phone">
+          <div class="box-title">Phone app</div>
+          <ul>
+            <li>Scan QR → follow &amp; steer</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 4 · DEMO ============ -->
+  <section class="slide">
+    <div class="slide-inner" style="text-align:center;">
+      <h1>DEMO</h1>
+    </div>
+  </section>
+
+  <!-- ============ 5 · QUESTIONS ============ -->
+  <section class="slide landing">
+    <div class="slide-inner" style="text-align:center;">
+      <div class="glyph" style="margin-left:auto; margin-right:auto;">π</div>
+      <h1>Questions?</h1>
+    </div>
+  </section>
+
+</main>
+
+<div class="progress" id="progress"></div>
+<div class="counter" id="counter"></div>
+<button class="nav-arrow" id="prev" aria-label="Previous slide">‹</button>
+<button class="nav-arrow" id="next" aria-label="Next slide">›</button>
+<div class="hint">← → to navigate</div>
+
+<script>
+  (function () {
+    var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+    var progress = document.getElementById('progress');
+    var counter = document.getElementById('counter');
+    var current = 0;
+
+    function show(index) {
+      current = Math.max(0, Math.min(slides.length - 1, index));
+      slides.forEach(function (slide, i) {
+        slide.classList.toggle('active', i === current);
+      });
+      var pct = ((current + 1) / slides.length) * 100;
+      progress.style.width = pct + '%';
+      counter.textContent = (current + 1) + ' / ' + slides.length;
+      window.scrollTo(0, 0);
+    }
+
+    function next() { show(current + 1); }
+    function prev() { show(current - 1); }
+
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'ArrowRight' || event.key === ' ' || event.key === 'PageDown') { event.preventDefault(); next(); }
+      else if (event.key === 'ArrowLeft' || event.key === 'PageUp') { event.preventDefault(); prev(); }
+      else if (event.key === 'Home') { show(0); }
+      else if (event.key === 'End') { show(slides.length - 1); }
+    });
+
+    document.getElementById('next').addEventListener('click', next);
+    document.getElementById('prev').addEventListener('click', prev);
+
+    show(0);
+  })();
+</script>
+
+</body>
+</html>
